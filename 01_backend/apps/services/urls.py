@@ -4,11 +4,12 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     ProviderStatusUpdateView, ServiceRequestView, SubscriptionViewSet,
     ReviewViewSet, VehicleExchangeViewSet, WalletViewSet,
-    RewardsViewSet, HelplineCallViewSet
+    RewardsViewSet, HelplineCallViewSet, VehicleViewSet
 )
 from .admin_views import dashboard_stats, recent_activity, user_list, service_request_list, payment_list
 
 router = DefaultRouter()
+router.register(r'vehicles', VehicleViewSet, basename='vehicle')
 router.register(r'subscriptions', SubscriptionViewSet, basename='subscription')
 router.register(r'reviews', ReviewViewSet, basename='review')
 router.register(r'vehicle-exchange', VehicleExchangeViewSet, basename='vehicle-exchange')

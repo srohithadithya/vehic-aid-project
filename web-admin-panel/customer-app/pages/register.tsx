@@ -4,6 +4,7 @@ import { useRouter } from 'next/router';
 import api from '../lib/api';
 
 export default function RegisterPage() {
+  const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -15,8 +16,8 @@ export default function RegisterPage() {
     e.preventDefault();
     setError('');
     setSuccess(false);
-    if (!email || !password) {
-      setError('Email and password are required.');
+    if (!username || !email || !password) {
+      setError('All fields are required.');
       return;
     }
     if (password !== confirm) {
@@ -24,7 +25,7 @@ export default function RegisterPage() {
       return;
     }
     try {
-      await api.post('/users/register/booker/', { email, password });
+      await api.post('/users/register/booker/', { username, email, password });
       setSuccess(true);
       setTimeout(() => router.push('/login'), 1500);
     } catch (err: any) {
@@ -38,6 +39,14 @@ export default function RegisterPage() {
         <h2 className="text-2xl font-bold mb-6 text-center">Register</h2>
         {error && <div className="mb-4 text-red-600 text-center text-sm">{error}</div>}
         {success && <div className="mb-4 text-green-600 text-center text-sm">Registration successful! Redirecting...</div>}
+        <input
+          type="text"
+          placeholder="Username"
+          value={username}
+          onChange={e => setUsername(e.target.value)}
+          className="w-full mb-4 p-2 border rounded"
+          required
+        />
         <input
           type="email"
           placeholder="Email"

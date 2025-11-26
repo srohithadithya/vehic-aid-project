@@ -43,7 +43,8 @@ export default function ServiceRequestPage() {
     try {
       const data = await getVehicles();
       setVehicles(data as Vehicle[]);
-    } catch {
+    } catch (err) {
+      console.error("Error fetching vehicles:", err);
       setError('Failed to load vehicles. Please add a vehicle first.');
     }
   };

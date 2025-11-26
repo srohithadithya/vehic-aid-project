@@ -12,6 +12,7 @@ from django.db.models import Avg
 from .dispatch_logic import trigger_dispatch
 from .models import (
     ServiceRequest,
+    Vehicle,
     SubscriptionPlan,
     UserSubscription,
     Review,
@@ -24,6 +25,31 @@ from .serializers import (
     UserSubscriptionSerializer,
     SubscriptionCreateSerializer,
 )
+
+
+class VehicleViewSet(viewsets.ModelViewSet):
+    """CRUD endpoints for user vehicles."""
+    permission_classes = [IsAuthenticated]
+    
+    def get_serializer_class(self):
+        from .serializers import VehicleSerializer
+        return VehicleSerializer
+
+    def get_queryset(self):
+        """Return vehicles belonging to the current user."""
+        return Vehicle.objects.filter(owner=self.request.user)
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        self.perform_create(serializer)
+        headers = self.get_success_headers(serializer.data)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    def perform_create(self, serializer):
+        """Set the owner to the current user."""
+        serializer.save(owner=self.request.user)
 
 
 class ServiceRequestView(APIView):

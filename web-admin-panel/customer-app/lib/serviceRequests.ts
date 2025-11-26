@@ -18,5 +18,5 @@ export async function getServiceRequestStatus(id: number) {
 
 export async function getServiceRequests() {
   const res = await api.get('/services/requests/');
-  return res.data;
+  return (res.data as any).results || res.data;
 }
