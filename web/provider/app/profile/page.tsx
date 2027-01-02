@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { Navbar } from '@/components/Navbar';
 import { apiClient } from '@/lib/api';
+import { INDIA_STATES } from '@/lib/india-states';
 import {
     User, Mail, Phone, Truck, Shield, Star,
     Edit, Save, Award, MapPin, Calendar, CreditCard
@@ -23,6 +24,8 @@ interface UserData {
     jobs: number;
     bankAccount: string;
     bankIfsc: string;
+    city: string;
+    state: string;
     serverTime?: string;
 }
 
@@ -40,7 +43,9 @@ export default function ProfilePage() {
         rating: 0,
         jobs: 0,
         bankAccount: "---",
-        bankIfsc: "---"
+        bankIfsc: "---",
+        city: "",
+        state: ""
     });
     const [loading, setLoading] = useState(true);
 
@@ -62,7 +67,9 @@ export default function ProfilePage() {
                     jobs: u.jobs_completed || 0,
                     serverTime: u.server_time,
                     bankAccount: u.bank_account || "Pending",
-                    bankIfsc: u.bank_ifsc || "Pending"
+                    bankIfsc: u.bank_ifsc || "Pending",
+                    city: u.city || "",
+                    state: u.state || ""
                 });
             } catch (error) {
                 console.error("Failed to fetch profile", error);
@@ -77,7 +84,9 @@ export default function ProfilePage() {
         try {
             await apiClient.patch('/users/profile/', {
                 email: userData.email,
-                phone: userData.phone
+                phone: userData.phone,
+                city: userData.city,
+                state: userData.state
             });
             setIsEditing(false);
             alert("Profile updated successfully.");
@@ -89,12 +98,15 @@ export default function ProfilePage() {
                 ...prev,
                 email: u.email || prev.email,
                 phone: u.phone || prev.phone,
+                city: u.city ?? prev.city,
+                state: u.state ?? prev.state,
                 serverTime: u.server_time
             }));
 
         } catch (error) {
             console.error("Failed to update profile", error);
-            alert("Failed to update profile. Please try again.");
+            const detail = (error as any)?.response?.data?.error;
+            alert(detail || "Failed to update profile. Please try again.");
         }
     };
 
@@ -206,6 +218,35 @@ export default function ProfilePage() {
                                             className="bg-transparent text-white w-full outline-none disabled:text-gray-400"
                                         />
                                     </div>
+                                </div>
+                                <div className="space-y-1">
+                                    <label className="text-xs text-gray-500 uppercase font-bold ml-1">Service Region</label>
+                                    <div className="grid grid-cols-2 gap-3">
+                                        <div className="flex items-center gap-3 bg-black/40 p-4 rounded-xl border border-white/5">
+                                            <MapPin className="w-5 h-5 text-gray-400 shrink-0" />
+                                            <input
+                                                disabled={!isEditing}
+                                                value={userData.city}
+                                                placeholder="City"
+                                                aria-label="City"
+                                                onChange={(e) => setUserData({ ...userData, city: e.target.value })}
+                                                className="bg-transparent text-white w-full outline-none disabled:text-gray-400 placeholder:text-gray-600"
+                                            />
+                                        </div>
+                                        <select
+                                            disabled={!isEditing}
+                                            value={userData.state}
+                                            aria-label="State"
+                                            onChange={(e) => setUserData({ ...userData, state: e.target.value })}
+                                            className="bg-black/40 p-4 rounded-xl border border-white/5 text-white outline-none disabled:text-gray-400"
+                                        >
+                                            <option value="" className="bg-gray-900">Select state</option>
+                                            {INDIA_STATES.map((st) => (
+                                                <option key={st} value={st} className="bg-gray-900">{st}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                    <p className="text-[11px] text-gray-500 ml-1">Your regional admin team manages providers in this region.</p>
                                 </div>
                             </div>
                         </div>

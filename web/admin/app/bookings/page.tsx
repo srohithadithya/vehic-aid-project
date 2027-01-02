@@ -3,6 +3,8 @@
 import { useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
 import apiClient from '@/lib/api';
+import { useAdminScope } from '@/lib/admin-scope';
+import { RegionFilter } from '@/components/region-filter';
 import { Search, MoreVertical, Wrench, MapPin } from 'lucide-react';
 import {
     Table,
@@ -51,11 +53,13 @@ export default function BookingsPage() {
     const [showModal, setShowModal] = useState(false);
     const [editBooking, setEditBooking] = useState<BookingData | null>(null);
     const [saving, setSaving] = useState(false);
+    const adminScope = useAdminScope();
+    const { ready, query } = adminScope;
 
     const fetchBookings = async () => {
         try {
             setLoading(true);
-            const response = await apiClient.get('/services/admin/bookings/');
+            const response = await apiClient.get(`/services/admin/bookings/${query}`);
             setBookings(response.data);
         } catch (error) {
             console.error('Error fetching bookings:', error);
@@ -65,10 +69,12 @@ export default function BookingsPage() {
     };
 
     useEffect(() => {
+        if (!ready) return;
         fetchBookings();
         const interval = setInterval(fetchBookings, 30000);
         return () => clearInterval(interval);
-    }, []);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [ready, query]);
 
     const filteredBookings = bookings.filter(booking => {
         const matchesSearch =
@@ -158,6 +164,7 @@ export default function BookingsPage() {
                 </Button>
             </div>
 
+            <RegionFilter scope={adminScope} />
             <div className="flex items-center gap-4">
                 <div className="relative flex-1 max-w-sm">
                     <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />

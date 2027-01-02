@@ -3,6 +3,8 @@
 import { useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
 import apiClient from '@/lib/api';
+import { useAdminScope } from '@/lib/admin-scope';
+import { RegionFilter } from '@/components/region-filter';
 import { Search, MoreVertical, CreditCard, Download, TrendingUp, Calendar, ArrowUpRight, IndianRupee } from 'lucide-react';
 import { clsx } from 'clsx';
 import { motion } from 'framer-motion';
@@ -56,11 +58,13 @@ export default function PaymentsPage() {
     const [showModal, setShowModal] = useState(false);
     const [editPayment, setEditPayment] = useState<PaymentData | null>(null);
     const [saving, setSaving] = useState(false);
+    const adminScope = useAdminScope();
+    const { ready, query } = adminScope;
 
     const fetchPayments = async () => {
         try {
             setLoading(true);
-            const response = await apiClient.get('/services/admin/payments/');
+            const response = await apiClient.get(`/services/admin/payments/${query}`);
             setPayments(response.data);
         } catch (error) {
             console.error('Error fetching payments:', error);
@@ -70,10 +74,12 @@ export default function PaymentsPage() {
     };
 
     useEffect(() => {
+        if (!ready) return;
         fetchPayments();
         const interval = setInterval(fetchPayments, 30000);
         return () => clearInterval(interval);
-    }, []);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [ready, query]);
 
     const filteredPayments = payments.filter(payment => {
         const matchesSearch =
@@ -241,6 +247,7 @@ export default function PaymentsPage() {
 
             <div className="glass-card p-6 md:p-8 space-y-6">
                 <div className="flex flex-col md:flex-row items-center gap-4 justify-between border-b border-white/5 pb-6">
+                    <RegionFilter scope={adminScope} />
                     <div className="relative flex-1 max-w-sm">
                         <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
                         <Input

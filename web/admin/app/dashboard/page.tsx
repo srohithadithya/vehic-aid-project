@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Users, Wrench, IndianRupee, TrendingUp, Clock, CheckCircle, Activity as ActivityIcon, Zap } from 'lucide-react';
+import { Users, Wrench, IndianRupee, TrendingUp, Clock, CheckCircle, Activity as ActivityIcon, Zap, UserCheck, ShieldAlert, MapPin } from 'lucide-react';
 import Link from 'next/link';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import apiClient from '@/lib/api';
@@ -9,7 +9,10 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { motion } from 'framer-motion';
-import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
+import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import { useAdminScope, scopeQuery } from '@/lib/admin-scope';
+import { RegionFilter } from '@/components/region-filter';
+import { TopCustomers, TopProviders, type LeaderboardData } from '@/components/leaderboard';
 
 interface DashboardStats {
     total_users: number;
@@ -20,7 +23,10 @@ interface DashboardStats {
     completed_bookings: number;
     total_revenue: number;
     active_providers: number;
+    pending_verification: number;
 }
+
+type UserType = 'all' | 'customers' | 'providers';
 
 interface Activity {
     id: number;
@@ -28,21 +34,10 @@ interface Activity {
     description: string;
     customer: string;
     status: string;
+    city?: string;
+    state?: string;
     created_at: string;
 }
-
-const COLORS = ['#8884d8', '#00C49F', '#FFBB28', '#FF8042'];
-
-// Mock data for visualizations (since backend historical aggregation is limited in MVP)
-const revenueData = [
-    { name: 'Jan', total: 4000 },
-    { name: 'Feb', total: 3000 },
-    { name: 'Mar', total: 2000 },
-    { name: 'Apr', total: 2780 },
-    { name: 'May', total: 1890 },
-    { name: 'Jun', total: 2390 },
-    { name: 'Jul', total: 3490 },
-];
 
 const fallbackLoadHeights = [22, 38, 31, 54, 42, 68, 49, 57, 35, 44, 61, 52, 47, 63, 58, 71, 66, 48, 39, 45, 33, 29, 24, 19];
 
@@ -51,49 +46,47 @@ export default function DashboardPage() {
     const [activity, setActivity] = useState<Activity[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
-    const [chartData, setChartData] = useState(revenueData);
-    const [growthStats, setGrowthStats] = useState({
-        revenue: "+15.2%",
-        bookings: "+8.4%",
-        users: "+4.1%"
-    });
-
+    const [chartData, setChartData] = useState<{ name: string; total: number }[]>([]);
+    const [growthStats, setGrowthStats] = useState({ revenue: '0%', bookings: '0%', users: '+0' });
     const [aiStats, setAiStats] = useState<any>(null);
+    const [board, setBoard] = useState<LeaderboardData | null>(null);
+    const [userType, setUserType] = useState<UserType>('all');
+    const adminScope = useAdminScope();
+    const { scope, ready, query } = adminScope;
 
     useEffect(() => {
+        if (!ready) return;
         const fetchDashboardData = async () => {
             try {
-                // Fetch General Stats
-                const response = await apiClient.get('/services/admin/dashboard-stats/');
+                // Region/plan-scoped stats and leaderboards
+                const [response, boardResponse] = await Promise.all([
+                    apiClient.get(`/services/admin/dashboard-stats/${query}`),
+                    apiClient.get(`/services/admin/leaderboard/${scopeQuery(scope, { limit: '5' })}`),
+                ]);
                 const statsData = response.data;
+                setBoard(boardResponse.data);
 
-                // Fetch AI Stats
-                const aiResponse = await apiClient.get('/services/admin/ai-stats/');
-                const aiData = aiResponse.data;
-                setAiStats(aiData);
+                // AI stats are national-only; regional admins get 403 and the card shows defaults.
+                const aiResponse = await apiClient.get('/services/admin/ai-stats/').catch(() => null);
+                setAiStats(aiResponse?.data ?? null);
 
                 // Map backend response structure to DashboardStats interface
                 const flatStats = {
-                    total_users: statsData.bookings.total + statsData.providers.total,
-                    total_customers: statsData.bookings.total,
+                    total_users: statsData.users.total,
+                    total_customers: statsData.users.customers,
                     total_providers: statsData.providers.total,
                     total_bookings: statsData.bookings.total,
                     pending_bookings: statsData.bookings.active,
                     completed_bookings: statsData.bookings.completed_today,
                     total_revenue: statsData.financials.total_revenue,
-                    active_providers: statsData.providers.online
+                    active_providers: statsData.providers.online,
+                    pending_verification: statsData.providers.pending_verification,
                 };
 
                 setStats(flatStats);
                 setActivity(statsData.recent_activity || []);
 
-                // Use real velocity data from backend if available, else fallback to mock for safety
-                if (statsData.financials.velocity_data && statsData.financials.velocity_data.length > 0) {
-                    setChartData(statsData.financials.velocity_data);
-                } else {
-                    // Empty state or safe fallback
-                    setChartData([]);
-                }
+                setChartData(statsData.financials.velocity_data || []);
 
                 // Use real growth stats
                 setGrowthStats({
@@ -115,7 +108,8 @@ export default function DashboardPage() {
         fetchDashboardData();
         const interval = setInterval(fetchDashboardData, 30000);
         return () => clearInterval(interval);
-    }, [loading]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [ready, query]);
 
     const containerVariants = {
         hidden: { opacity: 0 },
@@ -137,12 +131,44 @@ export default function DashboardPage() {
 
     if (loading) return <div className="p-8 text-primary">Loading Command Center...</div>;
 
+    const scopeLabel = [scope.city, scope.state].filter(Boolean).join(', ') || 'All India';
+
+    const peopleCards = [
+        {
+            title: 'Customers',
+            value: stats?.total_customers ?? 0,
+            icon: Users,
+            description: scope.state ? 'Booked in this region' : 'Registered customers',
+            color: 'text-sky-400',
+            href: '/users',
+            show: userType !== 'providers',
+        },
+        {
+            title: 'Providers',
+            value: stats?.total_providers ?? 0,
+            icon: UserCheck,
+            description: `${stats?.active_providers ?? 0} online now`,
+            color: 'text-purple-400',
+            href: '/providers',
+            show: userType !== 'customers',
+        },
+        {
+            title: 'Awaiting Verification',
+            value: stats?.pending_verification ?? 0,
+            icon: ShieldAlert,
+            description: 'Providers to review',
+            color: 'text-amber-400',
+            href: '/providers?status=pending',
+            show: userType !== 'customers',
+        },
+    ].filter((c) => c.show);
+
     const statCards = [
         {
             title: 'Total Revenue',
             value: `₹${stats?.total_revenue.toLocaleString() || '0'}`,
             icon: IndianRupee,
-            description: 'Lifetime earnings',
+            description: scope.plan ? `${scope.plan} plan customers` : 'Lifetime earnings',
             change: growthStats.revenue,
             color: 'text-emerald-400'
         },
@@ -191,6 +217,34 @@ export default function DashboardPage() {
                 </Button>
             </div>
 
+            {/* Scope: region, plan and user type */}
+            <motion.div
+                variants={itemVariants}
+                className="flex flex-col gap-4 rounded-2xl border border-white/5 bg-card/40 p-4 backdrop-blur-md lg:flex-row lg:items-center lg:justify-between"
+            >
+                <RegionFilter scope={adminScope} showPlan />
+                <div className="flex items-center gap-3">
+                    <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                        <MapPin className="h-3 w-3" /> {scopeLabel}
+                    </span>
+                    <div className="flex rounded-lg bg-white/5 p-1" role="tablist" aria-label="User type">
+                        {(['all', 'customers', 'providers'] as UserType[]).map((t) => (
+                            <Button
+                                key={t}
+                                size="sm"
+                                variant="ghost"
+                                role="tab"
+                                aria-selected={userType === t}
+                                onClick={() => setUserType(t)}
+                                className={`h-8 px-3 capitalize ${userType === t ? 'bg-primary text-primary-foreground hover:bg-primary/90' : 'text-muted-foreground'}`}
+                            >
+                                {t === 'all' ? 'All users' : t}
+                            </Button>
+                        ))}
+                    </div>
+                </div>
+            </motion.div>
+
             {/* Stat Cards */}
             <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-4">
                 {statCards.map((card, index) => (
@@ -214,6 +268,38 @@ export default function DashboardPage() {
                         </Card>
                     </motion.div>
                 ))}
+            </div>
+
+            {/* People in scope */}
+            <div className={`grid gap-6 ${peopleCards.length === 3 ? 'md:grid-cols-3' : 'md:grid-cols-1'}`}>
+                {peopleCards.map((card) => (
+                    <motion.div key={card.title} variants={itemVariants}>
+                        <Link href={card.href} className="block rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+                            <Card className="glass-card transition-transform hover:-translate-y-0.5">
+                                <CardContent className="flex items-center gap-4 p-5">
+                                    <div className={`rounded-xl bg-white/5 p-3 ${card.color}`}>
+                                        <card.icon className="h-6 w-6" />
+                                    </div>
+                                    <div>
+                                        <p className="text-sm text-muted-foreground">{card.title}</p>
+                                        <p className="text-2xl font-bold text-foreground">{card.value.toLocaleString()}</p>
+                                        <p className="text-xs text-muted-foreground">{card.description}</p>
+                                    </div>
+                                </CardContent>
+                            </Card>
+                        </Link>
+                    </motion.div>
+                ))}
+            </div>
+
+            {/* Leaderboards */}
+            <div className={`grid gap-6 ${userType === 'all' ? 'lg:grid-cols-2' : ''}`}>
+                {userType !== 'providers' && (
+                    <motion.div variants={itemVariants}><TopCustomers data={board} /></motion.div>
+                )}
+                {userType !== 'customers' && (
+                    <motion.div variants={itemVariants}><TopProviders data={board} /></motion.div>
+                )}
             </div>
 
             {/* AI Monitor Section */}
@@ -295,6 +381,11 @@ export default function DashboardPage() {
                         </CardHeader>
                         <CardContent className="pl-2">
                             <div className="h-[300px] w-full">
+                                {chartData.length === 0 ? (
+                                    <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                                        No revenue recorded in the last 6 months for this view.
+                                    </div>
+                                ) : (
                                 <ResponsiveContainer width="100%" height="100%">
                                     <AreaChart data={chartData}>
                                         <defs>
@@ -313,6 +404,7 @@ export default function DashboardPage() {
                                         <Area type="monotone" dataKey="total" stroke="#8884d8" fillOpacity={1} fill="url(#colorTotal)" />
                                     </AreaChart>
                                 </ResponsiveContainer>
+                                )}
                             </div>
                         </CardContent>
                     </Card>
@@ -333,7 +425,9 @@ export default function DashboardPage() {
                                         </div>
                                         <div className="space-y-1 flex-1">
                                             <p className="text-sm font-medium leading-none text-foreground">{item.description}</p>
-                                            <p className="text-xs text-muted-foreground">{item.customer}</p>
+                                            <p className="text-xs text-muted-foreground">
+                                                {item.customer}{item.city ? ` · ${item.city}` : ''}
+                                            </p>
                                         </div>
                                         <div className="text-xs text-muted-foreground">
                                             {new Date(item.created_at).toLocaleTimeString()}

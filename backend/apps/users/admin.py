@@ -16,6 +16,7 @@ class CustomUserAdmin(UserAdmin):
         "is_service_booker",
         "is_service_provider",
         "is_staff",
+        "managed_state",
     )
     fieldsets = (
         (None, {"fields": ("username", "password")}),
@@ -36,6 +37,15 @@ class CustomUserAdmin(UserAdmin):
             },
         ),
         ("User Types", {"fields": ("is_service_booker", "is_service_provider")}),
+        (
+            "Regional administration",
+            {
+                "fields": ("managed_state", "managed_city"),
+                "description": "Staff only. Leave state empty for national access. "
+                "Regional admins should be given no Django-admin model permissions, "
+                "since this panel is not filtered by region.",
+            },
+        ),
         ("Important dates", {"fields": ("last_login", "date_joined")}),
     )
     search_fields = ("username", "email", "phone_number")
@@ -67,8 +77,8 @@ class ServiceProviderAdmin(admin.ModelAdmin):
         "jobs_completed",
         "display_service_types",
     )
-    list_filter = ("is_verified", "is_available", "service_types")
-    search_fields = ("user__username", "user__first_name", "user__email")
+    list_filter = ("is_verified", "is_available", "state", "service_types")
+    search_fields = ("user__username", "user__first_name", "user__email", "city")
     ordering = ("-is_verified", "user__date_joined")
 
     fieldsets = (
@@ -93,6 +103,8 @@ class ServiceProviderAdmin(admin.ModelAdmin):
                     "service_types",
                     "latitude",
                     "longitude",
+                    "city",
+                    "state",
                     "average_rating",
                     "jobs_completed",
                 ),

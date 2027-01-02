@@ -71,12 +71,19 @@
 ### Dashboard Stats
 `GET /services/admin/dashboard-stats/`
 - **Auth**: Admin Only
-- **Response**: `200 OK` (Revenue, bookings, active providers)
+- **Query**: `state`, `city`, `plan` (optional)
+- **Response**: `200 OK` (Revenue, bookings, providers, users, growth, recent activity, applied scope)
 
 ### AI Performance Stats
 `GET /services/admin/ai-stats/`
 - **Auth**: Admin Only
 - **Response**: `200 OK` (Triage accuracy, request load, auto-booking rate)
+
+### Regional scope, users, providers and team
+Every admin list accepts `?state=&city=&plan=`. Regional admins are always
+limited to their own region. Endpoints for the current admin, filters,
+leaderboard, user drill-down, provider administration and team regions are
+listed in [REGIONAL_ADMINISTRATION.md](REGIONAL_ADMINISTRATION.md#admin-api).
 
 ---
 

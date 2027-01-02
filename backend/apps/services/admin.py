@@ -13,9 +13,9 @@ class ChatMessageInline(admin.TabularInline):
 
 @admin.register(ServiceRequest)
 class ServiceRequestAdmin(admin.ModelAdmin):
-    list_display = ("id", "booker", "service_type", "status", "priority", "created_at")
-    list_filter = ("status", "priority", "service_type", "source")
-    search_fields = ("booker__email", "id")
+    list_display = ("id", "booker", "service_type", "status", "priority", "city", "state", "created_at")
+    list_filter = ("status", "priority", "service_type", "source", "state")
+    search_fields = ("booker__email", "id", "city")
     ordering = ("-created_at",)
     inlines = [ChatMessageInline]
 

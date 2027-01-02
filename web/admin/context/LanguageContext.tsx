@@ -19,6 +19,8 @@ const translations: Record<Language, Record<string, string>> = {
         'nav.iot': 'IoT Fleet',
         'nav.ai': 'AI Monitor',
         'nav.analytics': 'Analytics',
+        'nav.providers': 'Providers',
+        'nav.team': 'Team & Regions',
         'header.title': 'Command Center',
     },
     hi: {
@@ -29,6 +31,8 @@ const translations: Record<Language, Record<string, string>> = {
         'nav.iot': 'आईओटी बेड़े',
         'nav.ai': 'एआई मॉनिटर',
         'nav.analytics': 'एनालिटिक्स',
+        'nav.providers': 'प्रदाता',
+        'nav.team': 'टीम और क्षेत्र',
         'header.title': 'कमांड सेंटर',
     }
 };

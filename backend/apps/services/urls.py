@@ -11,7 +11,10 @@ from .views import (
     SparePartStoreViewSet
 )
 from .public_stats_view import PublicStatsView
-from .admin_views import user_list, service_request_list, payment_list
+from .admin_views import (
+    admin_filters, admin_me, leaderboard, payment_list, provider_list, provider_update,
+    service_request_list, team_list, team_update, user_detail, user_list,
+)
 
 router = DefaultRouter()
 router.register(r'vehicles', VehicleViewSet, basename='vehicle')
@@ -42,6 +45,14 @@ urlpatterns = [
     path('admin/dashboard-stats/', DashboardStatsView.as_view(), name='admin-dashboard-stats'),
     path('admin/ai-stats/', AIStatsView.as_view(), name='admin-ai-stats'),
     path('admin/users/', user_list, name='admin-user-list'),
+    path('admin/users/<int:pk>/', user_detail, name='admin-user-detail'),
+    path('admin/filters/', admin_filters, name='admin-filters'),
+    path('admin/leaderboard/', leaderboard, name='admin-leaderboard'),
+    path('admin/me/', admin_me, name='admin-me'),
+    path('admin/providers/', provider_list, name='admin-provider-list'),
+    path('admin/providers/<int:pk>/', provider_update, name='admin-provider-update'),
+    path('admin/team/', team_list, name='admin-team-list'),
+    path('admin/team/<int:pk>/', team_update, name='admin-team-update'),
     path('admin/bookings/', service_request_list, name='admin-booking-list'),
     path('admin/payments/', payment_list, name='admin-payment-list'),
     # Customer endpoints

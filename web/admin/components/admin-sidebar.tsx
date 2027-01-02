@@ -3,7 +3,8 @@
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, Users, Wrench, IndianRupee, Settings, LogOut, TrendingUp, Activity, Bot } from 'lucide-react';
+import { LayoutDashboard, Users, Wrench, IndianRupee, Settings, LogOut, TrendingUp, Activity, Bot, ShieldCheck, UserCog, MapPin } from 'lucide-react';
+import { useAdminMe } from '@/lib/admin-scope';
 import { Button } from '@/components/ui/button';
 
 import { useLanguage } from '@/context/LanguageContext';
@@ -11,15 +12,22 @@ import { useLanguage } from '@/context/LanguageContext';
 export function AdminSidebar() {
     const pathname = usePathname();
     const { t } = useLanguage();
+    const me = useAdminMe();
+    const regional = Boolean(me?.is_regional_admin);
 
     const sidebarItems = [
         { icon: LayoutDashboard, label: t('nav.dashboard'), href: '/dashboard' },
         { icon: Users, label: t('nav.users'), href: '/users' },
+        { icon: ShieldCheck, label: t('nav.providers'), href: '/providers' },
         { icon: Wrench, label: t('nav.bookings'), href: '/bookings' },
         { icon: IndianRupee, label: t('nav.payments'), href: '/payments' },
-        { icon: Activity, label: t('nav.iot'), href: '/iot-fleet' },
-        { icon: Bot, label: t('nav.ai'), href: '/ai-monitor' },
-        { icon: TrendingUp, label: t('nav.analytics'), href: '/analytics' },
+        // National-only reports are hidden from regional admins (the API refuses them too).
+        ...(regional ? [] : [
+            { icon: Activity, label: t('nav.iot'), href: '/iot-fleet' },
+            { icon: Bot, label: t('nav.ai'), href: '/ai-monitor' },
+            { icon: TrendingUp, label: t('nav.analytics'), href: '/analytics' },
+        ]),
+        ...(me?.is_superuser ? [{ icon: UserCog, label: t('nav.team'), href: '/team' }] : []),
     ];
 
     return (
@@ -60,6 +68,14 @@ export function AdminSidebar() {
                             ))}
                         </div>
                     </div>
+                    {regional && (
+                        <div className="mx-6 mt-2 rounded-lg border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                            <p className="flex items-center gap-1 font-medium"><MapPin className="h-3 w-3" /> Regional admin</p>
+                            <p className="mt-0.5 text-amber-200/80">
+                                {[me?.managed_city, me?.managed_state].filter(Boolean).join(', ')}
+                            </p>
+                        </div>
+                    )}
                 </div>
             </div>
         </div>

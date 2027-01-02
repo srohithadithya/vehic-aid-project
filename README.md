@@ -64,6 +64,10 @@ VehicAid supports **ALL types of vehicles** with customized pricing and services
 - 🚗 Multi-vehicle type support
 
 ### **Admin Features**
+- 🗺️ **Regional administration**: super, national and regional admin roles. Regional admins are locked to their state or city ([guide](docs/REGIONAL_ADMINISTRATION.md))
+- 🛡️ **Provider administration**: verify, suspend or reactivate providers and assign their service region
+- 📍 Region and plan filters across the dashboard, users, bookings and payments
+- 🏆 Top customer and provider leaderboards, plus a per-user drill-down page
 - 📊 Advanced reporting & analytics
 - 📧 Email template management
 - 👥 User management
@@ -665,6 +669,8 @@ EXPO_PUBLIC_WS_URL=ws://localhost:8001/ws
 
 - **[Complete Documentation](docs/COMPLETE_DOCUMENTATION.md)** - Master reference guide
 - **[Web Applications & Admin Features](docs/WEB_FEATURES.md)** - Detailed web app & admin panel features
+- **[Regional Administration](docs/REGIONAL_ADMINISTRATION.md)** - Admin roles, regions, provider administration & admin API
+- **[API Reference](docs/API_REFERENCE.md)** - REST & WebSocket endpoints
 - **[Deployment Guide](docs/DEPLOYMENT_GUIDE.md)** - Complete deployment instructions
 - **[SMTP Setup](docs/SMTP_SETUP.md)** - Email configuration guide
 - **[Free SMS Setup](docs/FREE_SMS_SETUP.md)** - SMS service configuration

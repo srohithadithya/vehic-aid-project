@@ -19,6 +19,9 @@ class IoTDeviceListView(APIView):
     permission_classes = [IsAdminUser]
 
     def get(self, request):
+        if getattr(request.user, "is_regional_admin", False):
+            # Not broken down by region yet, so regional admins must not see national data.
+            return Response({"error": "Available to national admins only."}, status=status.HTTP_403_FORBIDDEN)
         devices = IoTDevice.objects.all()
         data = [{
             "device_id": d.device_id,

@@ -28,7 +28,11 @@ vehic-aid-project/
 │
 ├── web/                              # Next.js Web Applications
 │   ├── admin/                        # Admin Dashboard (Port: 3000)
-│   │   ├── app/dashboard/            # Platform oversight
+│   │   ├── app/dashboard/            # Region/plan-scoped KPIs & leaderboards
+│   │   ├── app/providers/            # Verify, suspend & assign provider regions
+│   │   ├── app/team/                 # Super admins assign admin regions
+│   │   ├── app/users/view/           # Per-user drill-down (?id=)
+│   │   ├── lib/admin-scope.ts        # Shared region/plan filter state
 │   │   └── components/               # Professional Shadcn UI
 │   │
 │   ├── provider/                     # Provider Dashboard (Port: 3001)

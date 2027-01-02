@@ -164,6 +164,8 @@ class UserProfileView(APIView):
                         "vehicles": list(vehicles),
                         "bank_account": provider.bank_account_number,
                         "bank_ifsc": provider.bank_ifsc_code,
+                        "city": provider.city,
+                        "state": provider.state,
                         "server_time": timezone.now().isoformat(),
                     }
                 )
@@ -204,12 +206,25 @@ class UserProfileView(APIView):
         email = data.get('email')
         phone = data.get('phone')
         
+        # Providers can also set their operating region (used by admin region filters).
+        region_update = {}
+        if user.is_service_provider and ("city" in data or "state" in data):
+            from apps.services.regions import normalize_state
+            raw_state = (data.get("state") or "").strip()
+            state = normalize_state(raw_state)
+            if raw_state and not state:
+                return Response({"error": "Unknown state. Use an Indian state or union territory name."},
+                                status=status.HTTP_400_BAD_REQUEST)
+            region_update = {"city": (data.get("city") or "").strip()[:100], "state": state}
+
         if email:
             user.email = email
         if phone:
             user.phone_number = phone
             
         user.save()
+        if region_update:
+            ServiceProvider.objects.filter(user=user).update(**region_update)
         
         # Determine if we need to update provider details (like banking)?
         # Assuming banking is read-only for now via this endpoint.

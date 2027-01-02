@@ -260,6 +260,9 @@ class ServiceRequest(models.Model):
     latitude = models.DecimalField(max_digits=10, decimal_places=8)
     longitude = models.DecimalField(max_digits=10, decimal_places=8)
     location_name = models.CharField(max_length=255, blank=True, null=True, help_text="Readable address for the incident location")
+    # Region for admin reporting; filled from location_name when left blank.
+    city = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    state = models.CharField(max_length=100, blank=True, default="", db_index=True)
     customer_notes = models.TextField(blank=True, null=True)
     placement_details = models.JSONField(
         default=dict, blank=True, null=True, 
@@ -270,6 +273,13 @@ class ServiceRequest(models.Model):
         max_length=20, default="APP", help_text="Source: APP, IoT Device, or HELPLINE"
     )
     created_at = models.DateTimeField(default=timezone.now)
+
+    def save(self, *args, **kwargs):
+        # Partial saves (update_fields) are left alone so they stay partial.
+        if not self.state and self.location_name and kwargs.get("update_fields") is None:
+            from .regions import region_from_address
+            self.city, self.state = region_from_address(self.location_name)
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"Request {self.id} - {self.service_type} ({self.status})"

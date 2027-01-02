@@ -264,95 +264,96 @@ class DashboardStatsView(APIView):
              logger.warning(f"Unauthorized access to DashboardStats by {request.user}")
              return Response({"error": "Admin access required."}, status=status.HTTP_403_FORBIDDEN)
         
-        from apps.payments.models import Transaction, DailySettlement
-        
+        from apps.services.admin_views import AdminScope
+
+        scope = AdminScope(request)
+        requests_qs = scope.requests()
+        paid = scope.transactions().filter(status='SUCCESS')
+        providers_qs = scope.providers()
+        now = timezone.now()
+
         # 1. Booking Metrics
-        total_requests = ServiceRequest.objects.count()
-        active_requests = ServiceRequest.objects.filter(
-            status__in=['PENDING_DISPATCH', 'DISPATCHED', 'ARRIVED', 'SERVICE_IN_PROGRESS', 'QUOTE_PENDING']
+        total_requests = requests_qs.count()
+        active_requests = requests_qs.filter(
+            status__in=['PENDING_DISPATCH', 'DISPATCHED', 'ARRIVED', 'SERVICE_IN_PROGRESS',
+                        'AWAITING_FINAL_FARE', 'FINAL_FARE_PENDING']
         ).count()
-        completed_today = ServiceRequest.objects.filter(
-            status='COMPLETED',
-            created_at__date=timezone.now().date()
-        ).count()
+        completed_today = requests_qs.filter(status='COMPLETED', created_at__date=now.date()).count()
 
         # 2. Provider Metrics
-        total_providers = ServiceProvider.objects.count()
-        online_providers = ServiceProvider.objects.filter(is_available=True).count()
-        
-        # 3. Financial Metrics (Total Platform Revenue)
-        # Sum of all successful transactions
-        total_revenue = Transaction.objects.filter(
-            status='SUCCESS'
-        ).aggregate(total=Sum('amount'))['total'] or 0
+        total_providers = providers_qs.count()
+        online_providers = providers_qs.filter(is_available=True, user__is_active=True).count()
+        pending_verification = providers_qs.filter(is_verified=False, user__is_active=True).count()
 
-        # 4. Revenue Velocity (Last 6 Months)
-        six_months_ago = timezone.now() - timedelta(days=180)
-        velocity_qs = Transaction.objects.filter(
-            status='SUCCESS',
-            created_at__gte=six_months_ago
-        ).annotate(month=TruncMonth('created_at')).values('month').annotate(total=Sum('amount')).order_by('month')
-        
-        velocity_data = []
-        for v in velocity_qs:
-            velocity_data.append({
-                "name": v['month'].strftime('%b'),
-                "total": float(v['total'])
-            })
+        # 3. Financial Metrics
+        total_revenue = paid.aggregate(total=Sum('amount'))['total'] or 0
 
-        # 5. Growth Calculation (Month-over-Month)
-        current_month = timezone.now().month
-        last_month = (timezone.now().replace(day=1) - timedelta(days=1)).month
-        
-        current_m_rev = Transaction.objects.filter(status='SUCCESS', created_at__month=current_month).aggregate(total=Sum('amount'))['total'] or 0
-        last_m_rev = Transaction.objects.filter(status='SUCCESS', created_at__month=last_month).aggregate(total=Sum('amount'))['total'] or 0
-        
-        financial_growth = 0
-        if last_m_rev > 0:
-            financial_growth = round(((current_m_rev - last_m_rev) / last_m_rev) * 100, 1)
+        # 4. Revenue Velocity (last 6 months)
+        velocity_qs = paid.filter(created_at__gte=now - timedelta(days=180)).annotate(
+            month=TruncMonth('created_at')).values('month').annotate(total=Sum('amount')).order_by('month')
+        velocity_data = [{"name": v['month'].strftime('%b'), "total": float(v['total'])} for v in velocity_qs]
 
-        # Booking Growth
-        current_m_bookings = ServiceRequest.objects.filter(created_at__month=current_month).count()
-        last_m_bookings = ServiceRequest.objects.filter(created_at__month=last_month).count()
-        
-        booking_growth = 0
-        if last_m_bookings > 0:
-            booking_growth = round(((current_m_bookings - last_m_bookings) / last_m_bookings) * 100, 1)
-            
-        # Provider Growth (New providers this month)
-        new_providers_this_month = ServiceProvider.objects.filter(user__date_joined__month=current_month).count()
+        # 5. Month-over-month growth (calendar months, year-aware)
+        this_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        last_month = (this_month - timedelta(days=1)).replace(day=1)
 
-        # 6. Recent Activity (Last 5 requests)
-        recent_requests_qs = ServiceRequest.objects.order_by('-created_at')[:5]
-        
-        recent_activity_data = []
-        for r in recent_requests_qs:
-            recent_activity_data.append({
+        def growth(current, previous):
+            return round(((current - previous) / previous) * 100, 1) if previous else 0
+
+        def pct(value):
+            return f"+{value}%" if value >= 0 else f"{value}%"
+
+        current_m_rev = paid.filter(created_at__gte=this_month).aggregate(t=Sum('amount'))['t'] or 0
+        last_m_rev = paid.filter(created_at__gte=last_month, created_at__lt=this_month).aggregate(t=Sum('amount'))['t'] or 0
+        financial_growth = growth(float(current_m_rev), float(last_m_rev))
+        booking_growth = growth(
+            requests_qs.filter(created_at__gte=this_month).count(),
+            requests_qs.filter(created_at__gte=last_month, created_at__lt=this_month).count(),
+        )
+        new_providers_this_month = providers_qs.filter(user__date_joined__gte=this_month).count()
+
+        # 6. Users in scope
+        customers = scope.customer_ids().count()
+
+        # 7. Recent Activity
+        recent_activity_data = [
+            {
                 "id": r.id,
                 "type": r.service_type,
-                "description": f"New {r.service_type} request",
+                "description": f"New {r.get_service_type_display()} request",
                 "customer": r.booker.username if r.booker else "Unknown",
                 "status": r.status,
-                "created_at": r.created_at
-            })
+                "city": r.city,
+                "state": r.state,
+                "created_at": r.created_at,
+            }
+            for r in requests_qs.select_related('booker').order_by('-created_at')[:5]
+        ]
 
         return Response({
             "bookings": {
                 "total": total_requests,
                 "active": active_requests,
                 "completed_today": completed_today,
-                "growth": f"+{booking_growth}%" if booking_growth >= 0 else f"{booking_growth}%"
+                "growth": pct(booking_growth)
             },
             "providers": {
                 "total": total_providers,
                 "online": online_providers,
+                "pending_verification": pending_verification,
                 "growth": f"+{new_providers_this_month}"
+            },
+            "users": {
+                "customers": customers,
+                "providers": total_providers,
+                "total": customers + total_providers,
             },
             "financials": {
                 "total_revenue": float(total_revenue),
-                "growth": f"+{financial_growth}%" if financial_growth >= 0 else f"{financial_growth}%",
+                "growth": pct(financial_growth),
                 "velocity_data": velocity_data
             },
+            "scope": {"state": scope.state, "city": scope.city, "plan": scope.plan, "locked": scope.locked},
             "recent_activity": recent_activity_data
         })
 
@@ -367,6 +368,9 @@ class SubscriptionAnalyticsView(APIView):
         if getattr(request.user, 'role', None) != 'admin':
              logger.warning(f"Unauthorized access to SubscriptionAnalytics by {request.user}")
              return Response({"error": "Admin access required."}, status=status.HTTP_403_FORBIDDEN)
+        if getattr(request.user, "is_regional_admin", False):
+            # Not broken down by region yet, so regional admins must not see national data.
+            return Response({"error": "Available to national admins only."}, status=status.HTTP_403_FORBIDDEN)
              
         # 1. Basic Counts
         total_active = UserSubscription.objects.filter(is_active=True).count()
@@ -851,6 +855,9 @@ class AIStatsView(APIView):
         if getattr(request.user, 'role', None) != 'admin':
              logger.warning(f"Unauthorized access to AIStats by {request.user}")
              return Response({"error": "Admin access required."}, status=status.HTTP_403_FORBIDDEN)
+        if getattr(request.user, "is_regional_admin", False):
+            # Not broken down by region yet, so regional admins must not see national data.
+            return Response({"error": "Available to national admins only."}, status=status.HTTP_403_FORBIDDEN)
         
         # 1. Triage Accuracy (Derived from successful sessions vs total)
         total_requests = ServiceRequest.objects.count()

@@ -3,7 +3,11 @@
 import { useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
 import apiClient from '@/lib/api';
-import { Search, MoreVertical, User, Phone } from 'lucide-react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { Search, MoreVertical, Phone, MapPin } from 'lucide-react';
+import { useAdminScope } from '@/lib/admin-scope';
+import { RegionFilter } from '@/components/region-filter';
 import {
     Table,
     TableBody,
@@ -41,6 +45,8 @@ interface UserData {
     phone_number: string;
     is_active: boolean;
     date_joined: string;
+    city: string;
+    state: string;
 }
 
 export default function UsersPage() {
@@ -51,11 +57,14 @@ export default function UsersPage() {
     const [showModal, setShowModal] = useState(false);
     const [editUser, setEditUser] = useState<UserData | null>(null);
     const [saving, setSaving] = useState(false);
+    const router = useRouter();
+    const adminScope = useAdminScope();
+    const { ready, query } = adminScope;
 
     const fetchUsers = async () => {
         try {
             setLoading(true);
-            const response = await apiClient.get('/services/admin/users/');
+            const response = await apiClient.get(`/services/admin/users/${query}`);
             setUsers(response.data);
         } catch (error) {
             console.error('Error fetching users:', error);
@@ -65,10 +74,12 @@ export default function UsersPage() {
     };
 
     useEffect(() => {
+        if (!ready) return;
         fetchUsers();
         const interval = setInterval(fetchUsers, 30000);
         return () => clearInterval(interval);
-    }, []);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [ready, query]);
 
     const filteredUsers = users.filter(user => {
         const matchesSearch =
@@ -146,6 +157,8 @@ export default function UsersPage() {
                 </Button>
             </div>
 
+            <RegionFilter scope={adminScope} />
+
             <div className="flex items-center gap-4">
                 <div className="relative flex-1 max-w-sm">
                     <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
@@ -176,6 +189,7 @@ export default function UsersPage() {
                             <TableHead>User</TableHead>
                             <TableHead>Role</TableHead>
                             <TableHead>Contact</TableHead>
+                            <TableHead>Region</TableHead>
                             <TableHead>Status</TableHead>
                             <TableHead>Joined</TableHead>
                             <TableHead className="text-right">Actions</TableHead>
@@ -184,19 +198,23 @@ export default function UsersPage() {
                     <TableBody>
                         {loading ? (
                             <TableRow>
-                                <TableCell colSpan={6} className="h-24 text-center">
+                                <TableCell colSpan={7} className="h-24 text-center">
                                     Loading users...
                                 </TableCell>
                             </TableRow>
                         ) : filteredUsers.length === 0 ? (
                             <TableRow>
-                                <TableCell colSpan={6} className="h-24 text-center">
+                                <TableCell colSpan={7} className="h-24 text-center">
                                     No users found.
                                 </TableCell>
                             </TableRow>
                         ) : (
                             filteredUsers.map((user) => (
-                                <TableRow key={user.id}>
+                                <TableRow
+                                    key={user.id}
+                                    className={user.role === 'ADMIN' ? '' : 'cursor-pointer'}
+                                    onClick={() => user.role !== 'ADMIN' && router.push(`/users/view?id=${user.id}`)}
+                                >
                                     <TableCell>
                                         <div className="flex items-center gap-3">
                                             <Avatar>
@@ -204,7 +222,17 @@ export default function UsersPage() {
                                                 <AvatarFallback>{user.username.substring(0, 2).toUpperCase()}</AvatarFallback>
                                             </Avatar>
                                             <div>
-                                                <div className="font-medium">{user.username}</div>
+                                                {user.role === 'ADMIN' ? (
+                                                    <div className="font-medium">{user.username}</div>
+                                                ) : (
+                                                    <Link
+                                                        href={`/users/view?id=${user.id}`}
+                                                        className="font-medium hover:text-primary hover:underline"
+                                                        onClick={(e) => e.stopPropagation()}
+                                                    >
+                                                        {user.username}
+                                                    </Link>
+                                                )}
                                                 <div className="text-sm text-muted-foreground">{user.email}</div>
                                             </div>
                                         </div>
@@ -220,6 +248,14 @@ export default function UsersPage() {
                                             {user.phone_number}
                                         </div>
                                     </TableCell>
+                                    <TableCell className="text-sm text-muted-foreground">
+                                        {user.city || user.state ? (
+                                            <span className="flex items-center gap-1">
+                                                <MapPin className="h-3 w-3" />
+                                                {[user.city, user.state].filter(Boolean).join(', ')}
+                                            </span>
+                                        ) : '—'}
+                                    </TableCell>
                                     <TableCell>
                                         <Badge variant={user.is_active ? "default" : "destructive"}>
                                             {user.is_active ? 'Active' : 'Inactive'}
@@ -228,7 +264,7 @@ export default function UsersPage() {
                                     <TableCell className="text-muted-foreground">
                                         {new Date(user.date_joined).toLocaleDateString()}
                                     </TableCell>
-                                    <TableCell className="text-right">
+                                    <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
                                         <DropdownMenu>
                                             <DropdownMenuTrigger asChild>
                                                 <Button variant="ghost" className="h-8 w-8 p-0">
@@ -238,6 +274,11 @@ export default function UsersPage() {
                                             </DropdownMenuTrigger>
                                             <DropdownMenuContent align="end">
                                                 <DropdownMenuLabel>Actions</DropdownMenuLabel>
+                                                {user.role !== 'ADMIN' && (
+                                                    <DropdownMenuItem onClick={() => router.push(`/users/view?id=${user.id}`)}>
+                                                        View profile
+                                                    </DropdownMenuItem>
+                                                )}
                                                 <DropdownMenuItem onClick={() => navigator.clipboard.writeText(user.email)}>
                                                     Copy Email
                                                 </DropdownMenuItem>

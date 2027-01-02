@@ -31,6 +31,16 @@ class CustomUser(AbstractUser):
         default=False,
         help_text="Designates this user as a professional service provider.",
     )
+    # Regional administration: a staff user with a managed state only sees and
+    # manages that region (and city, when set). Superusers are never limited.
+    managed_state = models.CharField(max_length=100, blank=True, default="",
+                                     help_text="Staff only: limit this admin to one state.")
+    managed_city = models.CharField(max_length=100, blank=True, default="",
+                                    help_text="Staff only: further limit this admin to one city.")
+
+    @property
+    def is_regional_admin(self):
+        return self.is_staff and not self.is_superuser and bool(self.managed_state)
 
     def save(self, *args, **kwargs):
         # Synchronize boolean flags with role field
@@ -90,6 +100,9 @@ class ServiceProvider(models.Model):
     longitude = models.DecimalField(
         max_digits=10, decimal_places=8, null=True, blank=True
     )
+    # Operating region, used for admin region filters.
+    city = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    state = models.CharField(max_length=100, blank=True, default="", db_index=True)
 
     # Performance Metrics
     average_rating = models.DecimalField(max_digits=3, decimal_places=2, default=0.00)
