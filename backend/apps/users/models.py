@@ -53,7 +53,7 @@ class ServiceBooker(models.Model):
     """Profile data specific to the customer (Service Booker)."""
 
     user = models.OneToOneField(CustomUser, on_delete=models.CASCADE, primary_key=True)
-    preferred_language = models.CharField(max_length=5, default="en-in")
+    preferred_language = models.CharField(max_length=5, default="en")
     # Allow storing a contact phone number on the profile to match test expectations
     phone_number = models.CharField(max_length=15, null=True, blank=True)
     # Linked to IoT device in iot_devices/models.py

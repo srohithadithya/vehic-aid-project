@@ -8,6 +8,15 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  # Makes next.config.js produce a static export in out/ with the /vehic-aid-project/<app> base path.
+  GH_PAGES: 'true'
+  NEXT_TELEMETRY_DISABLED: '1'
+
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
@@ -64,7 +73,7 @@ jobs:
           touch public/.nojekyll
 
       - name: Deploy to GitHub Pages
-        uses: peaceiris/actions-gh-pages@v3
+        uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./public

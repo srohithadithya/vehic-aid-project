@@ -1,344 +1,444 @@
-import hashlib
-import hmac
+"""
+Payment API for VehicAid.
+
+Security model
+--------------
+* The amount charged is always derived on the server from the customer's
+  accepted ServiceQuote. The client never supplies a price.
+* A payment becomes SUCCESS only through one of two signed paths:
+  - checkout verification (Razorpay signature over order/payment ids), or
+  - the Razorpay webhook (HMAC signature over the raw request body).
+  Nothing else can mark a payment as paid.
+* Settlement writes run under row locks and are idempotent, so duplicate
+  webhooks or double clicks cannot double-credit a provider.
+* Provider withdrawals are recorded only after the payout gateway accepts the
+  transfer. Until a gateway is configured, withdrawals are refused.
+"""
+import datetime
 import json
+import logging
 from decimal import Decimal
+from uuid import uuid4
 
 import razorpay
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
-from django.shortcuts import get_object_or_404
+from django.db.models import Sum
 from django.utils import timezone
+from drf_spectacular.utils import OpenApiTypes, extend_schema
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes
 
-from apps.services.models import ServiceRequest
-from apps.users.models import ServiceBooker, ServiceProvider
+from apps.payments.financial_tools import (
+    MIN_TRANSACTION_AMOUNT,
+    FinancialError,
+    calculate_payout_splits,
+)
+from apps.payments.models import Transaction
+from apps.payments.payouts import PayoutGateway, PayoutNotConfigured
+from apps.services.models import ServiceQuote, ServiceRequest
+from apps.users.models import ServiceProvider
 
-from .models import Transaction
-from .serializers import RazorpayWebhookSerializer
-
-import logging
 logger = logging.getLogger(__name__)
 
-# Platform commission rate (25%) - Provider receives 75% of service charges
-PLATFORM_COMMISSION_RATE = Decimal(
-    getattr(settings, "PLATFORM_COMMISSION_RATE", "0.25")
-)  # 25% commission (provider receives 75%)
+ACTIVE_JOB_STATUSES = ("DISPATCHED", "ARRIVED", "SERVICE_IN_PROGRESS",
+                       "AWAITING_FINAL_FARE", "FINAL_FARE_PENDING")
+
+
+class PaymentConflict(Exception):
+    """Raised when a settlement would move a transaction out of a valid state."""
+
+
+def _money(value):
+    return Decimal(value).quantize(Decimal("0.01"))
+
+
+def _razorpay_client():
+    if not (settings.RAZORPAY_KEY_ID and settings.RAZORPAY_KEY_SECRET):
+        raise ImproperlyConfigured("Razorpay keys are not configured.")
+    return razorpay.Client(auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET))
+
+
+def _payable_amount(service_request):
+    """
+    Server-side price: the newest quote, only if the customer accepted it.
+    A newer pending quote (e.g. the final fare) means nothing is payable yet,
+    so an older, cheaper accepted quote can never be paid instead.
+    """
+    quote = ServiceQuote.objects.filter(request=service_request).order_by("-created_at", "-pk").first()
+    if quote is None or quote.status != "ACCEPTED":
+        return None
+    return _money(quote.dynamic_total)
+
+
+def _mark_paid(transaction_id, razorpay_payment_id):
+    """
+    Move a PENDING transaction to SUCCESS exactly once.
+    Returns (transaction, changed). Calling it again is a no-op.
+    """
+    with transaction.atomic():
+        tx = (
+            Transaction.objects.select_for_update()
+            .select_related("service_request")
+            .get(pk=transaction_id)
+        )
+        if tx.status == "SUCCESS":
+            return tx, False
+        if tx.status != "PENDING":
+            raise PaymentConflict(f"Transaction {tx.pk} is {tx.status}, cannot mark paid.")
+
+        try:
+            splits = calculate_payout_splits(tx.amount)  # single source of rounding + rate
+        except FinancialError as exc:
+            raise PaymentConflict(str(exc))
+        tx.platform_commission = splits["platform_commission"]
+        tx.provider_payout_amount = splits["provider_payout_amount"]
+        tx.razorpay_payment_id = razorpay_payment_id
+        tx.status = "SUCCESS"
+        tx.save(update_fields=[
+            "platform_commission", "provider_payout_amount",
+            "razorpay_payment_id", "status",
+        ])
+
+        service_request = tx.service_request
+        if service_request is not None:
+            service_request.status = "COMPLETED"
+            service_request.save(update_fields=["status"])
+    return tx, True
+
+
+def _award_rewards(tx):
+    """Loyalty points are best-effort and must never block a payment."""
+    try:
+        from apps.services.models import RewardsProgram
+        if tx.service_request and tx.service_request.booker:
+            rewards, _ = RewardsProgram.objects.get_or_create(
+                user=tx.service_request.booker.servicebooker
+            )
+            rewards.reward_for_service(tx.service_request)
+    except Exception:  # noqa: BLE001
+        logger.exception("Rewards update failed for transaction %s", tx.pk)
 
 
 class PaymentInitiationView(APIView):
     """
-    Endpoint to initiate a payment order with Razorpay.
+    POST /api/v1/payments/create-order/
+    Body: {"service_request_id": <int>}
+    The amount is NOT accepted from the client.
     """
     permission_classes = [IsAuthenticated]
 
-    def post(self, request, *args, **kwargs):
-        amount = request.data.get('amount')
-        currency = request.data.get('currency', 'INR')
-        service_request_id = request.data.get('service_request_id')
-
-        if not amount:
-            return Response({'error': 'Amount is required'}, status=status.HTTP_400_BAD_REQUEST)
-        
-        if not service_request_id:
-            return Response({'error': 'Service Request ID is required'}, status=status.HTTP_400_BAD_REQUEST)
+    def post(self, request):
+        raw_id = request.data.get("service_request_id")
+        try:
+            service_request_id = int(raw_id)
+        except (TypeError, ValueError):
+            return Response({"error": "service_request_id is required."},
+                            status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            service_request = ServiceRequest.objects.get(id=service_request_id)
-            # RLS Check: Ensure booker only initiates for their own request
-            if service_request.booker != request.user:
-                 return Response({'error': 'Unauthorized'}, status=status.HTTP_403_FORBIDDEN)
-        except ServiceRequest.DoesNotExist:
-            return Response({'error': 'Service Request not found'}, status=status.HTTP_404_NOT_FOUND)
+            with transaction.atomic():
+                service_request = (
+                    ServiceRequest.objects.select_for_update()
+                    .filter(pk=service_request_id)
+                    .first()
+                )
+                # Same response for "missing" and "not yours" so IDs cannot be probed.
+                if service_request is None or service_request.booker_id != request.user.id:
+                    return Response({"error": "Service request not found."},
+                                    status=status.HTTP_404_NOT_FOUND)
+                if service_request.provider_id is None:
+                    return Response({"error": "A provider must be assigned before payment."},
+                                    status=status.HTTP_400_BAD_REQUEST)
 
-        # Initialize Razorpay Client
-        client = razorpay.Client(auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET))
-        
-        try:
-            # Create Order
-            amount_in_paise = int(float(amount) * 100)
-            order_data = {
-                'amount': amount_in_paise,
-                'currency': currency,
-                'payment_capture': 1, # Auto capture
-                'notes': {
-                    'service_request_id': service_request_id,
-                    'user_id': request.user.id
+                amount = _payable_amount(service_request)
+                if amount is None:
+                    return Response({"error": "Approve the latest quote before paying."},
+                                    status=status.HTTP_400_BAD_REQUEST)
+                if amount < MIN_TRANSACTION_AMOUNT:
+                    return Response({"error": f"Amount is below the minimum of ₹{MIN_TRANSACTION_AMOUNT}."},
+                                    status=status.HTTP_400_BAD_REQUEST)
+
+                existing = Transaction.objects.select_for_update().filter(
+                    service_request=service_request
+                ).first()
+                if existing is not None and existing.status == "SUCCESS":
+                    return Response({"error": "This request is already paid."},
+                                    status=status.HTTP_409_CONFLICT)
+
+                client = _razorpay_client()
+                order = client.order.create(data={
+                    "amount": int(amount * 100),
+                    "currency": "INR",
+                    "receipt": f"SR{service_request.pk}-{uuid4().hex[:10]}",
+                    "payment_capture": 1,
+                    "notes": {"service_request_id": str(service_request.pk)},
+                })
+
+                fields = {
+                    "amount": amount,
+                    "booker": request.user.servicebooker,
+                    "provider": service_request.provider.serviceprovider,
+                    "razorpay_order_id": order["id"],
+                    "razorpay_payment_id": None,
+                    "status": "PENDING",
+                    "platform_commission": Decimal("0.00"),
+                    "provider_payout_amount": Decimal("0.00"),
                 }
-            }
-            order = client.order.create(data=order_data)
+                if existing is None:
+                    tx = Transaction.objects.create(service_request=service_request, **fields)
+                else:
+                    for name, value in fields.items():
+                        setattr(existing, name, value)
+                    existing.save()
+                    tx = existing
 
-            if not service_request.provider:
-                return Response({'error': 'Provider must be assigned before payment.'}, status=status.HTTP_400_BAD_REQUEST)
+        except ImproperlyConfigured as exc:
+            logger.error("Payments not configured: %s", exc)
+            return Response({"error": "Payments are not available right now."},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        except Exception:  # noqa: BLE001
+            logger.exception("Could not create Razorpay order for request %s", service_request_id)
+            return Response({"error": "Could not start payment. Please try again."},
+                            status=status.HTTP_502_BAD_GATEWAY)
 
-            # Create Transaction Record
-            Transaction.objects.create(
-                service_request=service_request,
-                booker=request.user.servicebooker,
-                provider=service_request.provider.serviceprovider,
-                amount=Decimal(amount),
-                razorpay_order_id=order['id'],
-                status='PENDING',
-                payment_method='UPI' # Default, will be updated by webhook
-            )
+        return Response({
+            "success": True,
+            "order_id": order["id"],
+            "amount": float(amount),          # rupees; the checkout widget multiplies by 100
+            "amount_paise": int(amount * 100),
+            "currency": "INR",
+            "key_id": settings.RAZORPAY_KEY_ID,   # public key only; never the secret
+            "payment_id": tx.pk,               # local transaction id used by /verify/
+        }, status=status.HTTP_200_OK)
 
-            return Response(order, status=status.HTTP_200_OK)
 
-        except Exception as e:
-            logger.error(f"Error creating Razorpay order: {e}", exc_info=True)
-            return Response({'error': 'Failed to initiate payment. Details logged.'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+class PaymentVerifyView(APIView):
+    """
+    POST /api/v1/payments/verify/
+    Called by the checkout widget's success handler. Verifies the Razorpay
+    signature, then re-fetches the payment from Razorpay and checks its order,
+    status and amount before marking the transaction paid.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        tx_id = request.data.get("payment_id")
+        order_id = request.data.get("razorpay_order_id")
+        payment_id = request.data.get("razorpay_payment_id")
+        signature = request.data.get("razorpay_signature")
+        if not all([tx_id, order_id, payment_id, signature]):
+            return Response({"error": "All payment details are required."},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        tx = Transaction.objects.select_related("service_request").filter(pk=tx_id).first()
+        if tx is None or tx.service_request is None or tx.service_request.booker_id != request.user.id:
+            return Response({"error": "Payment not found."}, status=status.HTTP_404_NOT_FOUND)
+        if tx.razorpay_order_id != order_id:
+            return Response({"error": "Order does not match this payment."},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        if tx.status == "SUCCESS":
+            if tx.razorpay_payment_id == payment_id:
+                return Response({"success": True, "message": "Payment already verified.",
+                                 "payment_id": tx.pk, "amount": str(tx.amount)})
+            return Response({"error": "Payment already recorded with another id."},
+                            status=status.HTTP_409_CONFLICT)
+
+        try:
+            client = _razorpay_client()
+            client.utility.verify_payment_signature({
+                "razorpay_order_id": order_id,
+                "razorpay_payment_id": payment_id,
+                "razorpay_signature": signature,
+            })
+        except ImproperlyConfigured:
+            return Response({"error": "Payments are not available right now."},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        except razorpay.errors.SignatureVerificationError:
+            logger.warning("Invalid checkout signature for transaction %s", tx.pk)
+            return Response({"error": "Invalid payment signature."},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            payment = client.payment.fetch(payment_id)
+        except Exception:  # noqa: BLE001
+            logger.exception("Could not fetch payment %s from Razorpay", payment_id)
+            return Response({"error": "Could not confirm payment with the gateway."},
+                            status=status.HTTP_502_BAD_GATEWAY)
+
+        if (payment.get("order_id") != order_id
+                or payment.get("status") != "captured"
+                or int(payment.get("amount", -1)) != int(tx.amount * 100)):
+            logger.critical("Payment %s does not match order %s / amount", payment_id, order_id)
+            return Response({"error": "Payment does not match this order."},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            tx, _ = _mark_paid(tx.pk, payment_id)
+        except PaymentConflict as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_409_CONFLICT)
+
+        _award_rewards(tx)
+        return Response({"success": True, "message": "Payment verified successfully.",
+                         "payment_id": tx.pk, "amount": str(tx.amount)})
 
 
 class RazorpayWebhookView(APIView):
     """
-    Endpoint that receives asynchronous notifications from Razorpay when a payment is captured.
-    This is the secure way to confirm payment success.
+    POST /api/v1/payments/webhook/razorpay/
+    Server-to-server confirmation. Authenticated by the HMAC signature over the
+    raw body, so no user credentials are involved.
     """
-
     permission_classes = [AllowAny]
+    authentication_classes = []
 
-    def post(self, request, *args, **kwargs):
-        # 1. SECURITY: Verify the signature sent by Razorpay using official SDK
-        received_signature = request.headers.get("X-Razorpay-Signature")
-        if not received_signature:
-            logger.warning("Missing Razorpay signature header.")
-            return Response(
-                {"error": "Missing signature"}, status=status.HTTP_400_BAD_REQUEST
+    def post(self, request):
+        secret = settings.RAZORPAY_WEBHOOK_SECRET
+        if not secret:
+            logger.error("RAZORPAY_WEBHOOK_SECRET is not set; refusing webhook.")
+            return Response({"error": "Webhook not configured."},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+        signature = request.headers.get("X-Razorpay-Signature")
+        if not signature:
+            return Response({"error": "Missing signature."}, status=status.HTTP_400_BAD_REQUEST)
+
+        raw_body = request.body
+        try:
+            razorpay.Client(auth=("webhook", "webhook")).utility.verify_webhook_signature(
+                raw_body.decode("utf-8"), signature, secret
             )
-
-        webhook_secret = settings.RAZORPAY_WEBHOOK_SECRET
-        client = razorpay.Client(auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET))
+        except razorpay.errors.SignatureVerificationError:
+            logger.critical("Invalid Razorpay webhook signature; possible forgery.")
+            return Response({"error": "Invalid signature."}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            client.utility.verify_webhook_signature(
-                request.body.decode("utf-8"), 
-                received_signature, 
-                webhook_secret
-            )
-        except razorpay.errors.SignatureVerificationError as e:
-            logger.critical(f"SECURITY ALERT: Invalid Razorpay signature received. Payload tampering suspected. {e}")
-            return Response(
-                {"error": "Invalid signature"}, status=status.HTTP_400_BAD_REQUEST
-            )
+            event = json.loads(raw_body)
+        except (ValueError, UnicodeDecodeError):
+            return Response({"error": "Malformed payload."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # 2. Validation and Processing
-        serializer = RazorpayWebhookSerializer(data=request.data)
-        if not serializer.is_valid():
-            logger.error(f"Invalid webhook payload: {serializer.errors}")
-            return Response({"error": "Payload validation failed."}, status=status.HTTP_400_BAD_REQUEST)
+        if event.get("event") != "payment.captured":
+            return Response({"status": "ignored"}, status=status.HTTP_200_OK)
 
-        order_id = serializer.validated_data["extracted_order_id"]
-        payment_id = serializer.validated_data["extracted_payment_id"]
+        try:
+            entity = event["payload"]["payment"]["entity"]
+            order_id = entity["order_id"]
+            payment_id = entity["id"]
+            amount_paise = int(entity["amount"])
+        except (KeyError, TypeError, ValueError):
+            return Response({"error": "Malformed payload."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Use atomic transaction to prevent data race conditions
-        with transaction.atomic():
-            try:
-                # Find the pending transaction linked to this order ID
-                transaction_obj = Transaction.objects.select_related(
-                    "service_request", "provider"
-                ).get(razorpay_order_id=order_id, status="PENDING")
+        tx = Transaction.objects.filter(razorpay_order_id=order_id).first()
+        if tx is None:
+            logger.critical("Captured payment %s has no matching order %s", payment_id, order_id)
+            return Response({"status": "unknown_order"}, status=status.HTTP_202_ACCEPTED)
 
-                payment_amount = transaction_obj.amount
+        if amount_paise != int(tx.amount * 100):
+            logger.critical("Amount mismatch on order %s: gateway=%s stored=%s",
+                            order_id, amount_paise, tx.amount)
+            # 200 so Razorpay stops retrying a payload that will never match; the critical log is the alert.
+            return Response({"status": "amount_mismatch"}, status=status.HTTP_200_OK)
 
-                # Calculate splits
-                commission = payment_amount * PLATFORM_COMMISSION_RATE
-                payout = payment_amount - commission
+        try:
+            tx, changed = _mark_paid(tx.pk, payment_id)
+        except PaymentConflict as exc:
+            logger.critical("Webhook conflict: %s", exc)
+            return Response({"status": "conflict"}, status=status.HTTP_200_OK)
 
-                # Update Transaction status and payout figures
-                transaction_obj.status = "SUCCESS"
-                transaction_obj.razorpay_payment_id = payment_id
-                transaction_obj.platform_commission = commission
-                transaction_obj.provider_payout_amount = payout
-                transaction_obj.save()
-
-                # Update Service Request Status
-                service_request = transaction_obj.service_request
-                if service_request:
-                    service_request.status = 'COMPLETED'
-                    service_request.save()
-
-                    # Add Reward Points
-                    try:
-                        from apps.services.models import RewardsProgram
-                        rewards, _ = RewardsProgram.objects.get_or_create(user=service_request.booker.servicebooker)
-                        rewards.reward_for_service(service_request)
-                    except Exception as e:
-                        logger.error(f"Error adding rewards: {e}", exc_info=True)
-
-                # Note: The daily settlement task will pick this transaction up later.
-
-                return Response(
-                    {"message": "Payment confirmed and records updated."},
-                    status=status.HTTP_200_OK,
-                )
-
-            except Transaction.DoesNotExist:
-                return Response(
-                    {
-                        "error": f"Transaction with order ID {order_id} not found or already settled."
-                    },
-                    status=status.HTTP_404_NOT_FOUND,
-                )
-            except Exception as e:
-                # Catch unexpected errors during processing
-                logger.error(f"FATAL ERROR during payment processing: {e}", exc_info=True)
-                return Response(
-                    {"error": "Internal processing error. Operation recorded for audit."},
-                    status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                )
+        if changed:
+            _award_rewards(tx)
+        return Response({"status": "processed"}, status=status.HTTP_200_OK)
 
 
-class MockPaymentConfirmView(APIView):
+class PayoutInitiationView(APIView):
     """
-    Mock endpoint for the mobile/web app to directly confirm payment.
-    Useful for testing and demo flows.
+    POST /api/v1/payments/payout/initiate/
+    Withdraws the provider's settled-eligible balance.
+
+    The unsettled credits are locked and summed, the bank transfer is requested,
+    and only if the gateway accepts it are those credits marked settled and a
+    debit row recorded. If no gateway is configured, nothing is written.
     """
     permission_classes = [IsAuthenticated]
 
-    def post(self, request, *args, **kwargs):
-        request_id = request.data.get('request_id')
-        plan_id = request.data.get('plan_id')
-        order_id = request.data.get('order_id') or request.data.get('razorpay_order_id')
-        payment_id = request.data.get('payment_id') or request.data.get('razorpay_payment_id')
-        payment_status = request.data.get('status', 'SUCCESS')
-        
-        if not request_id and not plan_id and not order_id:
-             return Response({"error": "request_id, plan_id, or order_id is required"}, status=status.HTTP_400_BAD_REQUEST)
+    def post(self, request):
+        if not getattr(request.user, "is_service_provider", False):
+            return Response({"error": "Provider account required."},
+                            status=status.HTTP_403_FORBIDDEN)
+        try:
+            provider = ServiceProvider.objects.get(user=request.user)
+        except ServiceProvider.DoesNotExist:
+            return Response({"error": "Provider profile not found."},
+                            status=status.HTTP_403_FORBIDDEN)
 
+        if not provider.bank_account_number or not provider.bank_ifsc_code:
+            return Response({"error": "Add bank details before withdrawing."},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        # Step 1: reserve the balance. Credits are marked settled and a PENDING debit is
+        # written, so a second withdrawal cannot claim the same money.
         with transaction.atomic():
-            if request_id:
-                # Handle Service Request Payment
-                service_request = get_object_or_404(ServiceRequest, id=request_id)
+            # Lock the provider row so concurrent withdrawals serialize.
+            ServiceProvider.objects.select_for_update().get(pk=provider.pk)
 
-                if payment_status == 'FAILED':
-                    tx = Transaction.objects.filter(service_request=service_request).first()
-                    if tx:
-                        tx.status = 'FAILED'
-                        tx.razorpay_payment_id = payment_id or tx.razorpay_payment_id
-                        tx.save(update_fields=['status', 'razorpay_payment_id'])
-                    return Response({"status": "Payment marked as failed."}, status=status.HTTP_200_OK)
+            credit_ids = list(
+                Transaction.objects.filter(provider=provider, status="SUCCESS", settled=False)
+                .exclude(provider_payout_amount__lt=0)
+                .values_list("id", flat=True)
+            )
+            balance = (
+                Transaction.objects.filter(id__in=credit_ids)
+                .aggregate(total=Sum("provider_payout_amount"))["total"]
+                or Decimal("0.00")
+            )
+            if balance < MIN_TRANSACTION_AMOUNT:
+                return Response({"error": f"Minimum withdrawal is ₹{MIN_TRANSACTION_AMOUNT}."},
+                                status=status.HTTP_400_BAD_REQUEST)
 
-                if not service_request.provider or not hasattr(service_request.provider, 'serviceprovider'):
-                    return Response({"error": "Provider must be assigned before payment confirmation."}, status=status.HTTP_400_BAD_REQUEST)
+            reference = f"PAYOUT-{provider.pk}-{uuid4().hex[:12]}"
+            debit = Transaction.objects.create(
+                provider=provider,
+                booker=None,
+                service_request=None,
+                amount=balance,
+                provider_payout_amount=-balance,
+                status="PENDING",
+                payment_method="UPI",
+                razorpay_order_id=reference,
+                settled=True,
+            )
+            Transaction.objects.filter(id__in=credit_ids).update(settled=True)
 
-                # Add Reward Points
-                try:
-                    from apps.services.models import RewardsProgram
-                    rewards, _ = RewardsProgram.objects.get_or_create(user=service_request.booker.servicebooker)
-                    rewards.reward_for_service(service_request)
-                except Exception as e:
-                    logger.error(f"Error adding rewards: {e}", exc_info=True)
-
-                # Ensure booker profile is used
-                booker_profile = None
-                if service_request.booker and hasattr(service_request.booker, 'servicebooker'):
-                    booker_profile = service_request.booker.servicebooker
-
-                # Ensure provider profile is used
-                provider_profile = None
-                if service_request.provider and hasattr(service_request.provider, 'serviceprovider'):
-                    provider_profile = service_request.provider.serviceprovider
-
-                # Create transaction
-                amount = Decimal(str(request.data.get('amount', '500.00')))
-                commission = amount * PLATFORM_COMMISSION_RATE
-                payout = amount - commission
-                tx, created = Transaction.objects.get_or_create(
-                    service_request=service_request,
-                    defaults={
-                        'booker': booker_profile,
-                        'provider': provider_profile,
-                        'amount': amount,
-                        'status': 'SUCCESS',
-                        'payment_method': request.data.get('payment_method', 'RAZORPAY'),
-                        'razorpay_order_id': order_id or f"mock_order_{request_id}",
-                        'razorpay_payment_id': payment_id,
-                        'platform_commission': commission,
-                        'provider_payout_amount': payout,
-                    }
-                )
-                if not created:
-                    tx.status = 'SUCCESS'
-                    tx.amount = amount
-                    tx.razorpay_order_id = order_id or tx.razorpay_order_id
-                    tx.razorpay_payment_id = payment_id or tx.razorpay_payment_id
-                    tx.platform_commission = commission
-                    tx.provider_payout_amount = payout
-                    tx.save()
-
-                service_request.status = 'COMPLETED'
-                service_request.save()
-            
-            elif plan_id:
-                if payment_status == 'FAILED':
-                    return Response({"status": "Subscription payment marked as failed."}, status=status.HTTP_200_OK)
-
-                # Handle Subscription Payment
-                from apps.services.models import SubscriptionPlan, UserSubscription
-                from django.utils import timezone
-                from datetime import timedelta
-
-                # Find the plan by name (using plan_id passed from frontend as name, e.g. 'Standard')
-                # Or by ID if passed as ID. The frontend passes name currently.
-                plan = SubscriptionPlan.objects.filter(name__iexact=plan_id).first()
-                if not plan:
-                    # Fallback if ID passed
-                    plan_id_text = str(plan_id)
-                    if plan_id_text.isdigit():
-                        plan = SubscriptionPlan.objects.filter(id=int(plan_id_text)).first()
-                
-                if plan:
-                    # Explicitly get profile
-                    from apps.users.models import ServiceBooker
-                    try:
-                        booker_profile = ServiceBooker.objects.get(user=request.user)
-                    except ServiceBooker.DoesNotExist:
-                         return Response({"error": "User does not have a Booker profile."}, status=status.HTTP_400_BAD_REQUEST)
-
-                    # Create/Update Subscription
-                    try:
-                        UserSubscription.objects.create(
-                            user_id=booker_profile.pk,
-                            plan=plan,
-                            start_date=timezone.now().date(),
-                            end_date=timezone.now().date() + timedelta(days=plan.duration_days),
-                            is_active=True,
-                            status='ACTIVE'
-                        )
-                    except Exception as e:
-                        logger.error(f"DEBUG ERROR creating subscription: {e}", exc_info=True)
-                        return Response({"error": "Failed to create subscription record."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-                    
-                    # Log Transaction (Optional for now, but good for completeness)
-                    # We'd need a Transaction model update to support non-service_request payments (nullable)
-                    # For now just confirming success is enough for UI.
-
+        # Step 2: talk to the bank outside the DB transaction, so a crash after a
+        # successful transfer can never roll back the record of it.
+        try:
+            PayoutGateway().transfer(provider=provider, amount=balance, reference=reference)
+        except Exception as exc:  # noqa: BLE001  any failure releases the reservation
+            not_configured = isinstance(exc, PayoutNotConfigured)
+            with transaction.atomic():
+                Transaction.objects.filter(id__in=credit_ids).update(settled=False)
+                if not_configured:
+                    debit.delete()  # no transfer was attempted, so leave no trace in the ledger
                 else:
-                    return Response({"error": f"Subscription plan '{plan_id}' not found."}, status=status.HTTP_404_NOT_FOUND)
+                    debit.status = "FAILED"  # keep the attempt for reconciliation
+                    debit.save(update_fields=["status"])
+            if not_configured:
+                logger.error("Withdrawal refused: %s", exc)
+                return Response({"error": "Withdrawals are not available yet."},
+                                status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            logger.exception("Payout %s failed", reference)
+            return Response({"error": "Withdrawal failed. Please try again later."},
+                            status=status.HTTP_502_BAD_GATEWAY)
 
-            elif order_id:
-                tx = Transaction.objects.filter(razorpay_order_id=order_id).first()
-                if tx:
-                    tx.status = 'SUCCESS' if payment_status == 'SUCCESS' else 'FAILED'
-                    tx.razorpay_payment_id = payment_id or tx.razorpay_payment_id
-                    if tx.status == 'SUCCESS':
-                        tx.platform_commission = tx.amount * PLATFORM_COMMISSION_RATE
-                        tx.provider_payout_amount = tx.amount - tx.platform_commission
-                    tx.save()
-                    if tx.status == 'SUCCESS' and tx.service_request:
-                        tx.service_request.status = 'COMPLETED'
-                        tx.service_request.save()
-                    return Response({"status": "Payment simulation processed.", "transaction_id": tx.id}, status=status.HTTP_200_OK)
+        debit.status = "SUCCESS"
+        debit.save(update_fields=["status"])
 
-                return Response(
-                    {"status": "Payment simulation accepted.", "order_id": order_id, "payment_id": payment_id},
-                    status=status.HTTP_200_OK,
-                )
-
-            return Response({"status": "Payment confirmed and processed."}, status=status.HTTP_200_OK)
+        return Response({"message": "Payout initiated.", "amount": str(balance),
+                         "reference": reference}, status=status.HTTP_200_OK)
 
 
 class ProviderDashboardView(APIView):
@@ -357,10 +457,6 @@ class ProviderDashboardView(APIView):
             provider = request.user.serviceprovider
         except ServiceProvider.DoesNotExist:
              return Response({"error": "Provider profile not found."}, status=status.HTTP_404_NOT_FOUND)
-
-        from django.db.models import Sum
-        from django.utils import timezone
-        import datetime
 
         now = timezone.now()
         today = now.date()
@@ -472,56 +568,3 @@ class BookerBillingHistoryView(APIView):
             
         return Response(data)
 
-class PayoutInitiationView(APIView):
-    """
-    Endpoint for providers to request a payout/withdrawal.
-    """
-    permission_classes = [IsAuthenticated]
-
-    def post(self, request, *args, **kwargs):
-        if not getattr(request.user, 'is_service_provider', False):
-             return Response({"error": "Access denied. Provider account required."}, status=status.HTTP_403_FORBIDDEN)
-        
-        provider = request.user.serviceprovider
-        from django.db.models import Sum
-
-        # Calculate available balance
-        balance_agg = Transaction.objects.filter(
-            provider=provider, 
-            status='SUCCESS', 
-            settled=False
-        ).aggregate(Sum('provider_payout_amount'))
-        current_balance = balance_agg['provider_payout_amount__sum'] or Decimal('0.00')
-
-        if current_balance <= 0:
-            return Response({"error": "No funds available for withdrawal."}, status=status.HTTP_400_BAD_REQUEST)
-
-        # Create Withdrawal Transaction (Negative Amount or specific type)
-        # We'll create a new Transaction with type 'WITHDRAWAL' (if we had types, but here we can use status or custom handling)
-        # For MVP, we mark existing transactions as settled or create a 'Debit' record.
-        # Let's create a debit transaction
-        
-        with transaction.atomic():
-            # Create a "Withdrawal" transaction record
-            payout_tx = Transaction.objects.create(
-                provider=provider,
-                amount=current_balance, # Tracking the total withdrawal
-                provider_payout_amount=-current_balance, # Negative to show debit
-                status='SUCCESS',
-                payment_method='BANK_TRANSFER',
-                razorpay_order_id=f"PAYOUT-{timezone.now().timestamp()}",
-                settled=True # Mark this withdrawal as settled itself
-            )
-            
-            # Mark all pending credit transactions as settled
-            Transaction.objects.filter(
-                provider=provider, 
-                status='SUCCESS', 
-                settled=False
-            ).exclude(id=payout_tx.id).update(settled=True)
-
-        return Response({
-            "message": "Payout initiated successfully.",
-            "amount": float(current_balance),
-            "reference": payout_tx.razorpay_order_id
-        }, status=status.HTTP_200_OK)

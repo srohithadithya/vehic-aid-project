@@ -8,8 +8,7 @@ class UsersConfig(AppConfig):
     label = "users"
 
     def ready(self):
-        # from auditlog.registry import auditlog
-        # from .models import CustomUser, ServiceProvider
-        # auditlog.register(CustomUser)
-        # auditlog.register(ServiceProvider)
-        pass
+        from auditlog.registry import auditlog
+        from .models import CustomUser, ServiceProvider
+        auditlog.register(CustomUser, exclude_fields=["password", "last_login"])
+        auditlog.register(ServiceProvider, exclude_fields=["bank_account_number"])

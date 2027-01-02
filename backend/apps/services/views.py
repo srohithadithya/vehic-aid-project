@@ -13,6 +13,7 @@ from django.db.models import Avg, Count, Sum, Q
 from django.db.models.functions import TruncMonth, ExtractHour
 from django.utils import timezone
 from datetime import timedelta
+from decimal import Decimal
 import logging
 
 logger = logging.getLogger(__name__)
@@ -28,8 +29,10 @@ from .models import (
     ServiceQuote,
     ChatMessage,
     SparePartStore,
+    VehiclePlacement,
 )
 from .agent_logic import BookingAgent
+from .dispatch_logic import trigger_dispatch
 from .serializers import (
     ServiceRequestSerializer,
     SubscriptionPlanSerializer,
@@ -555,27 +558,17 @@ class ServiceQuoteViewSet(viewsets.ReadOnlyModelViewSet):
     @action(detail=True, methods=['post'], url_path='accept')
     def accept_quote(self, request, pk=None):
         quote = self.get_object()
+        # Only the customer may accept; the provider can also see this quote.
+        if quote.request.booker_id != request.user.id:
+            return Response({"error": "Only the customer can accept this quote."}, status=status.HTTP_403_FORBIDDEN)
         if quote.status != 'PENDING':
              return Response({"error": "Quote is already processed."}, status=status.HTTP_400_BAD_REQUEST)
         
         quote.status = 'ACCEPTED'
         quote.save()
         
-        # If this was the final fare, complete the request and award points
-        if quote.is_final:
-            request_obj = quote.request
-            request_obj.status = 'COMPLETED'
-            request_obj.save()
-            
-            # Award points
-            try:
-                from .models import RewardsProgram
-                booker = request_obj.booker.servicebooker
-                rewards, _ = RewardsProgram.objects.get_or_create(user=booker)
-                rewards.reward_for_service(request_obj)
-            except Exception as e:
-                logger.error(f"Failed to award points: {e}", exc_info=True)
-        
+        # A final fare is not the end of the job: the request becomes COMPLETED, and
+        # rewards are awarded, only when the payment is verified (apps/payments/views.py).
         return Response({"status": "Quote accepted.", "dynamic_total": quote.dynamic_total})
 
     @action(detail=True, methods=['post'], url_path='reject')

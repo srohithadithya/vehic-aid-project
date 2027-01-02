@@ -15,6 +15,14 @@ DOT_ENV_FILE = BASE_DIR / ".env.dev"
 if os.path.exists(DOT_ENV_FILE):
     environ.Env.read_env(str(DOT_ENV_FILE))
 
+# base.py requires these; tests override the database, cache and broker below.
+for _name, _value in {
+    "SECRET_KEY": "test-only-not-secret",
+    "DATABASE_URL": "sqlite:///test-placeholder.sqlite3",
+    "CELERY_BROKER_URL": "memory://",
+}.items():
+    os.environ.setdefault(_name, _value)
+
 from .base import *
 
 # Override Database to use SQLite

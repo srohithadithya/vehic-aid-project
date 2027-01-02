@@ -669,7 +669,7 @@ EXPO_PUBLIC_WS_URL=ws://localhost:8001/ws
 - **[SMTP Setup](docs/SMTP_SETUP.md)** - Email configuration guide
 - **[Free SMS Setup](docs/FREE_SMS_SETUP.md)** - SMS service configuration
 - **[Infrastructure Guide](infrastructure/INFRASTRUCTURE_GUIDE.md)** - Kubernetes & monitoring
-- **[Project Map](PROJECT_MAP.md)** - Project structure overview
+- **[Project Map](docs/PROJECT_MAP.md)** - Project structure overview
 - **[Roadmap](ROADMAP.md)** - Development roadmap
 
 ---

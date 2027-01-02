@@ -4,178 +4,180 @@ on:
   push:
     branches: [ main, develop ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, develop ]
+  workflow_dispatch:
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  # Backend Tests
+  # Backend lint + tests. Test settings use SQLite, an in-memory cache and an
+  # in-memory channel layer, so no Postgres or Redis service is needed.
   backend-test:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:14-alpine
-        env:
-          POSTGRES_DB: test_db
-          POSTGRES_USER: test_user
-          POSTGRES_PASSWORD: test_pass
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - 5432:5432
-      redis:
-        image: redis:7-alpine
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - 6379:6379
-    
+    defaults:
+      run:
+        working-directory: backend
+
     steps:
-    - uses: actions/checkout@v3
-    
+    - uses: actions/checkout@v4
+
     - name: Set up Python
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v5
       with:
-        python-version: '3.11'
-    
-    - name: Cache Python dependencies
-      uses: actions/cache@v3
-      with:
-        path: ~/.cache/pip
-        key: ${{ runner.os }}-pip-${{ hashFiles('backend/requirements.txt') }}
-    
+        python-version: '3.12'   # same as backend/Dockerfile
+        cache: 'pip'
+        cache-dependency-path: backend/requirements.txt
+
     - name: Install dependencies
       run: |
-        cd backend
         pip install -r requirements.txt
-    
-    - name: Run tests
-      env:
-        DATABASE_URL: postgres://test_user:test_pass@localhost:5432/test_db
-        REDIS_URL: redis://localhost:6379/1
-      run: |
-        cd backend
-        pip install pytest pytest-django
-        pytest
-    
-    - name: Run linting
-      run: |
-        cd backend
-        pip install flake8
-        flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+        pip install pytest pytest-django pytest-mock flake8
 
-  # Build and Push Backend Docker Image
+    - name: Lint (syntax errors and undefined names)
+      run: flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics --extend-exclude=.venv,venv,staticfiles
+
+    - name: Check for missing migrations
+      env:
+        DJANGO_SETTINGS_MODULE: vehic_aid_backend.settings.test
+      run: python manage.py makemigrations --check --dry-run
+
+    - name: Run tests
+      run: pytest --create-db
+
+  # Type-check and build each web app on every push and PR.
+  web-check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [admin, provider, booker]
+    defaults:
+      run:
+        working-directory: web/${{ matrix.app }}
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'   # same as the web Dockerfiles
+        cache: 'npm'
+        cache-dependency-path: web/${{ matrix.app }}/package-lock.json
+
+    - name: Install dependencies
+      run: npm ci
+
+    - name: Type-check
+      run: npx tsc --noEmit
+
+    - name: Build
+      env:
+        GH_PAGES: 'true'
+        NEXT_TELEMETRY_DISABLED: '1'
+      run: npm run build
+
+  # Build and push the backend image (main only).
   backend-build:
     needs: backend-test
     runs-on: ubuntu-latest
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    
+    permissions:
+      contents: read
+      packages: write
+
     steps:
-    - uses: actions/checkout@v3
-    
+    - uses: actions/checkout@v4
+
     - name: Log in to Container Registry
-      uses: docker/login-action@v2
+      uses: docker/login-action@v3
       with:
         registry: ${{ env.REGISTRY }}
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    
+
     - name: Build and push Backend image
-      uses: docker/build-push-action@v4
+      uses: docker/build-push-action@v6
       with:
         context: ./backend
         push: true
         tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/backend:latest,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/backend:${{ github.sha }}
 
-  # Build Web Applications
+  # Build and push the web images (main only).
   web-build:
+    needs: web-check
     runs-on: ubuntu-latest
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
     strategy:
       matrix:
         app: [admin, provider, booker]
-    
+
     steps:
-    - uses: actions/checkout@v3
-    
-    - name: Set up Node.js
-      uses: actions/setup-node@v3
-      with:
-        node-version: '18'
-        cache: 'npm'
-        cache-dependency-path: web/${{ matrix.app }}/package-lock.json
-    
-    - name: Install dependencies
-      run: |
-        cd web/${{ matrix.app }}
-        npm ci
-    
-    - name: Build
-      run: |
-        cd web/${{ matrix.app }}
-        export GH_PAGES=true
-        npm run build
-    
+    - uses: actions/checkout@v4
+
     - name: Log in to Container Registry
-      uses: docker/login-action@v2
+      uses: docker/login-action@v3
       with:
         registry: ${{ env.REGISTRY }}
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    
+
     - name: Build and push image
-      uses: docker/build-push-action@v4
+      uses: docker/build-push-action@v6
       with:
         context: ./web/${{ matrix.app }}
         push: true
+        build-args: |
+          NEXT_PUBLIC_API_URL=${{ secrets.NEXT_PUBLIC_API_URL || 'https://api.vehicaid.com/api/v1' }}
         tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/web-${{ matrix.app }}:latest,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/web-${{ matrix.app }}:${{ github.sha }}
 
-  # Deploy to Kubernetes
+  # Deploy to Kubernetes (main only). Skipped cleanly until the KUBE_CONFIG secret exists.
   deploy:
     needs: [backend-build, web-build]
     runs-on: ubuntu-latest
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    
+    env:
+      KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+
     steps:
-    - uses: actions/checkout@v3
-    
+    - name: Skip when no cluster is configured
+      if: env.KUBE_CONFIG == ''
+      run: echo "::notice::KUBE_CONFIG secret is not set; skipping Kubernetes deploy."
+
+    - uses: actions/checkout@v4
+      if: env.KUBE_CONFIG != ''
+
     - name: Set up kubectl
-      uses: azure/setup-kubectl@v3
-    
+      if: env.KUBE_CONFIG != ''
+      uses: azure/setup-kubectl@v4
+
     - name: Configure kubectl
+      if: env.KUBE_CONFIG != ''
       run: |
-        echo "${{ secrets.KUBE_CONFIG }}" | base64 -d > kubeconfig
-        export KUBECONFIG=kubeconfig
-    
+        mkdir -p "$HOME/.kube"
+        echo "$KUBE_CONFIG" | base64 -d > "$HOME/.kube/config"
+        chmod 600 "$HOME/.kube/config"
+
     - name: Deploy to Kubernetes
+      if: env.KUBE_CONFIG != ''
       run: |
         kubectl apply -f infrastructure/k8s/
         kubectl rollout status deployment/vehicaid-backend
         kubectl rollout status deployment/vehicaid-web-admin
         kubectl rollout status deployment/vehicaid-web-provider
         kubectl rollout status deployment/vehicaid-web-booker
-    
+
     - name: Verify deployment
+      if: env.KUBE_CONFIG != ''
       run: |
         kubectl get pods
         kubectl get services
-
-  # Notify on Success
-  notify:
-    needs: [deploy]
-    runs-on: ubuntu-latest
-    if: success()
-    
-    steps:
-    - name: Send success notification
-      run: |
-        echo "Deployment successful! 🎉"
-        # Add Slack/Discord/Email notification here

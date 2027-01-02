@@ -3,11 +3,13 @@ from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path
 from django.views.generic import TemplateView
+from vehic_aid_backend.health import healthz
 from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView, SpectacularSwaggerView
 from rest_framework.permissions import AllowAny
 
 urlpatterns = [
     # Django Admin Panel (Access to the Management UI)
+    path("healthz/", healthz, name="healthz"),
     path("admin/", admin.site.urls),
     # API Endpoints (Version 1 - /api/v1/)
     path("api/v1/users/", include("apps.users.urls")),

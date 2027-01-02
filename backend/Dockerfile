@@ -29,10 +29,13 @@ COPY entrypoint.sh .
 RUN chmod +x entrypoint.sh
 
 # Copy application code
-COPY . .
+COPY --chown=root:root . .
 
-# Create logs directory if it doesn't exist
-RUN mkdir -p logs && chmod 777 logs
+# Run as an unprivileged user; writable only where the app needs to write.
+RUN useradd --create-home --uid 10001 appuser \
+    && mkdir -p /app/logs /app/staticfiles /app/media \
+    && chown -R appuser:appuser /app/logs /app/staticfiles /app/media
+USER appuser
 
 # Expose port
 EXPOSE 8000
@@ -41,4 +44,6 @@ EXPOSE 8000
 ENTRYPOINT ["/app/entrypoint.sh"]
 
 # Default command
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD curl -fsS http://127.0.0.1:8000/healthz/ || exit 1
+
 CMD ["daphne", "-b", "0.0.0.0", "-p", "8000", "vehic_aid_backend.asgi:application"]

@@ -57,7 +57,7 @@ INSTALLED_APPS = [
     "drf_spectacular", # Swagger API Documentation
     "parler", # Django Parler (Multi-language)
     # "csp", # Content Security Policy
-    # "auditlog",  # New: For detailed audit logging
+    "auditlog",  # Audit trail for money, verification and territory actions
     # Custom Vehic-Aid Apps
     "apps.users",
     "apps.services",
@@ -78,7 +78,7 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "vehic_aid_backend.middleware.plan_access.PlanAccessMiddleware",
-    # "auditlog.middleware.AuditlogMiddleware",
+    "auditlog.middleware.AuditlogMiddleware",
     # "csp.middleware.CSPMiddleware", # Added CSP Middleware
 ]
 
@@ -150,29 +150,21 @@ USE_TZ = True
 LANGUAGES = [
     ('en', 'English'),
     ('hi', 'हिन्दी (Hindi)'),
-    ('ta', 'தமிழ் (Tamil)'),
+    ('bn', 'বাংলা (Bengali)'),
     ('te', 'తెలుగు (Telugu)'),
     ('mr', 'मराठी (Marathi)'),
-    ('bn', 'বাংলা (Bengali)'),
+    ('ta', 'தமிழ் (Tamil)'),
     ('gu', 'ગુજરાતી (Gujarati)'),
     ('kn', 'ಕನ್ನಡ (Kannada)'),
+    ('ml', 'മലയാളം (Malayalam)'),
+    ('pa', 'ਪੰਜਾਬੀ (Punjabi)'),
+    ('or', 'ଓଡ଼ିଆ (Odia)'),
 ]
+# Phase 2 candidates: Urdu (right-to-left UI work needed), Assamese, Maithili.
 
 PARLER_LANGUAGES = {
-    None: (
-        {'code': 'en',},
-        {'code': 'hi',},
-        {'code': 'ta',},
-        {'code': 'te',},
-        {'code': 'mr',},
-        {'code': 'bn',},
-        {'code': 'gu',},
-        {'code': 'kn',},
-    ),
-    'default': {
-        'fallback': 'en',
-        'hide_untranslated': False,
-    }
+    None: tuple({'code': code} for code, _name in LANGUAGES),
+    'default': {'fallback': 'en', 'hide_untranslated': False},
 }
 
 # Path for translation files
@@ -181,7 +173,7 @@ LOCALE_PATHS = [
 ]
 
 # Middleware for language detection
-MIDDLEWARE.insert(2, 'django.middleware.locale.LocaleMiddleware')
+# LocaleMiddleware is already listed in MIDDLEWARE above; do not insert it twice.
 
 
 # --- Static and Media Files ---
@@ -324,13 +316,12 @@ CHANNEL_LAYERS = {
 }
 
 # --- Custom Constants ---
-VEHIC_AID_COMMISSION_RATE = 0.25  # 25% commission rate (provider receives 75%)
-PLATFORM_COMMISSION_RATE = 0.25  # Alias for financial_tools.py
+PLATFORM_COMMISSION_RATE = env("PLATFORM_COMMISSION_RATE", default="0.20")  # Decimal string; single source of truth for the commission
 PLATFORM_FEE = 11.00  # ₹11 per service
 
 # Payment Gateway (Razorpay/Stripe) Keys
-RAZORPAY_KEY_ID = env("RAZORPAY_KEY_ID", default="key_id_default")
-RAZORPAY_KEY_SECRET = env("RAZORPAY_KEY_SECRET", default="key_secret_default")
+RAZORPAY_KEY_ID = env("RAZORPAY_KEY_ID", default=None)
+RAZORPAY_KEY_SECRET = env("RAZORPAY_KEY_SECRET", default=None)
 
 # --- Celery Beat Schedule ---
 from celery.schedules import crontab
@@ -385,7 +376,9 @@ SMS_API_KEY = FAST2SMS_API_KEY # Alias for Service usage
 GOOGLE_MAPS_API_KEY = env("GOOGLE_MAPS_API_KEY", default="")
 
 # Razorpay Webhook Configuration
-RAZORPAY_WEBHOOK_SECRET = env("RAZORPAY_WEBHOOK_SECRET", default="test_secret")
+RAZORPAY_WEBHOOK_SECRET = env("RAZORPAY_WEBHOOK_SECRET", default=None)  # never default to a guessable value
+RAZORPAYX_ACCOUNT_NUMBER = env("RAZORPAYX_ACCOUNT_NUMBER", default=None)
+IOT_INGEST_SECRET = env("IOT_INGEST_SECRET", default=None)  # HMAC key for device telemetry
 
 # Firebase/Push Notification Configuration
 FIREBASE_CONFIG = env.json("FIREBASE_CONFIG", default={})

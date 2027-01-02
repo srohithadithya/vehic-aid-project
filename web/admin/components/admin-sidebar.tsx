@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, Users, Wrench, IndianRupee, Settings, LogOut, TrendingUp, Activity, Bot, Zap } from 'lucide-react';
+import { LayoutDashboard, Users, Wrench, IndianRupee, Settings, LogOut, TrendingUp, Activity, Bot } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
 import { useLanguage } from '@/context/LanguageContext';
@@ -17,7 +17,6 @@ export function AdminSidebar() {
         { icon: Users, label: t('nav.users'), href: '/users' },
         { icon: Wrench, label: t('nav.bookings'), href: '/bookings' },
         { icon: IndianRupee, label: t('nav.payments'), href: '/payments' },
-        { icon: Zap, label: 'Simulator', href: '/payments/simulation' },
         { icon: Activity, label: t('nav.iot'), href: '/iot-fleet' },
         { icon: Bot, label: t('nav.ai'), href: '/ai-monitor' },
         { icon: TrendingUp, label: t('nav.analytics'), href: '/analytics' },

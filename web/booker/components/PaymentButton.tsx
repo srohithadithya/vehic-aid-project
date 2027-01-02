@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { CreditCard, Loader2 } from 'lucide-react';
+import { apiClient } from '@/lib/api';
 
 declare global {
   interface Window {
@@ -45,30 +46,15 @@ export default function PaymentButton({
         throw new Error('Failed to load Razorpay SDK');
       }
 
-      // Create order
-      const token = localStorage.getItem('token');
-      const orderResponse = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/payments/create-order/`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          service_request_id: serviceRequestId,
-          amount: amount
-        })
+      // Create order. The server prices it from the accepted quote; no amount is sent.
+      const { data: orderData } = await apiClient.post('/payments/create-order/', {
+        service_request_id: serviceRequestId,
       });
-
-      if (!orderResponse.ok) {
-        throw new Error('Failed to create order');
-      }
-
-      const orderData = await orderResponse.json();
 
       // Razorpay options
       const options = {
         key: orderData.key_id,
-        amount: orderData.amount * 100, // Convert to paise
+        amount: orderData.amount_paise,
         currency: 'INR',
         name: 'VehicAid',
         description: `Payment for Service Request #${serviceRequestId}`,
@@ -76,33 +62,20 @@ export default function PaymentButton({
         handler: async function (response: any) {
           try {
             // Verify payment
-            const verifyResponse = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/payments/verify/`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`
-              },
-              body: JSON.stringify({
-                payment_id: orderData.payment_id,
-                razorpay_order_id: response.razorpay_order_id,
-                razorpay_payment_id: response.razorpay_payment_id,
-                razorpay_signature: response.razorpay_signature
-              })
+            const { data: verifyData } = await apiClient.post('/payments/verify/', {
+              payment_id: orderData.payment_id,
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_signature: response.razorpay_signature,
             });
 
-            if (!verifyResponse.ok) {
-              throw new Error('Payment verification failed');
-            }
-
-            const verifyData = await verifyResponse.json();
-            
             if (verifyData.success) {
               onSuccess?.();
             } else {
               throw new Error('Payment verification failed');
             }
-          } catch (error) {
-            onError?.(error instanceof Error ? error.message : 'Payment verification failed');
+          } catch (error: any) {
+            onError?.(error?.response?.data?.error || (error instanceof Error ? error.message : 'Payment verification failed'));
           } finally {
             setLoading(false);
           }
@@ -125,9 +98,9 @@ export default function PaymentButton({
       const razorpay = new window.Razorpay(options);
       razorpay.open();
 
-    } catch (error) {
+    } catch (error: any) {
       setLoading(false);
-      onError?.(error instanceof Error ? error.message : 'Payment failed');
+      onError?.(error?.response?.data?.error || (error instanceof Error ? error.message : 'Payment failed'));
     }
   };
 
@@ -135,7 +108,7 @@ export default function PaymentButton({
     <Button
       onClick={handlePayment}
       disabled={loading}
-      className="w-full bg-blue-600 hover:bg-blue-700"
+      className="w-full h-auto bg-blue-600 hover:bg-blue-700 text-white font-black py-4 rounded-xl shadow-lg shadow-blue-500/20 active:scale-95 transition-transform"
     >
       {loading ? (
         <>

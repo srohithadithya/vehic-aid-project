@@ -35,13 +35,13 @@ class TestPricingService:
             apply_surge=False
         )
         
-        assert quote['base_price'] == Decimal('150.00')
-        assert quote['per_km_rate'] == Decimal('5.00')
+        assert quote['base_price'] == Decimal('199.00')
+        assert quote['per_km_rate'] == Decimal('15.00')
         assert quote['discount_rate'] == Decimal('0.00')
         assert quote['surge_multiplier'] == Decimal('1.0')
     
     def test_premium_discount(self):
-        """Test 25% premium subscription discount."""
+        """Test 30% premium subscription discount."""
         pricing = PricingService()
         quote = pricing.calculate_quote(
             service_type="JUMPSTART",
@@ -54,7 +54,7 @@ class TestPricingService:
             apply_surge=False
         )
         
-        assert quote['discount_rate'] == Decimal('0.25')
+        assert quote['discount_rate'] == Decimal('0.30')
         assert quote['discount_amount'] > 0
 
 

@@ -3,35 +3,31 @@ Production settings for Vehic-Aid backend.
 Use this for deployment to production servers.
 """
 
+from django.core.exceptions import ImproperlyConfigured
+
 from .base import *
 from .base import MIDDLEWARE
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', 'CHANGE-THIS-IN-PRODUCTION')
+SECRET_KEY = os.getenv('DJANGO_SECRET_KEY') or os.getenv('SECRET_KEY')
+if not SECRET_KEY or SECRET_KEY.startswith('CHANGE-THIS'):
+    raise ImproperlyConfigured('DJANGO_SECRET_KEY must be set to a unique value in production.')
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = False
 
-ALLOWED_HOSTS = os.getenv('ALLOWED_HOSTS', '').split(',')
+ALLOWED_HOSTS = [h.strip() for h in os.getenv('ALLOWED_HOSTS', '').split(',') if h.strip()]
+if not ALLOWED_HOSTS:
+    raise ImproperlyConfigured('ALLOWED_HOSTS must list at least one host in production.')
+# The container HEALTHCHECK calls /healthz/ on loopback, which must not get a 400.
+ALLOWED_HOSTS += ['127.0.0.1', 'localhost']
 
-# Database - Use PostgreSQL in production
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('DB_NAME', 'vehic_aid_db'),
-        'USER': os.getenv('DB_USER', 'postgres'),
-        'PASSWORD': os.getenv('DB_PASSWORD', ''),
-        'HOST': os.getenv('DB_HOST', 'localhost'),
-        'PORT': os.getenv('DB_PORT', '5432'),
-        'CONN_MAX_AGE': 600,
-        'OPTIONS': {
-            'connect_timeout': 10,
-        }
-    }
-}
+# Database: base.py reads DATABASE_URL (Render, Neon, Supabase all provide one).
+DATABASES['default'].setdefault('OPTIONS', {})['connect_timeout'] = 10
 
 # Security Settings
 SECURE_SSL_REDIRECT = True
+SECURE_REDIRECT_EXEMPT = [r'^healthz/$']  # container probes call over plain HTTP
 SESSION_COOKIE_SECURE = True
 CSRF_COOKIE_SECURE = True
 SECURE_BROWSER_XSS_FILTER = True
@@ -42,12 +38,16 @@ SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 SECURE_HSTS_PRELOAD = True
 
 # CORS Settings
-CORS_ALLOWED_ORIGINS = os.getenv('CORS_ALLOWED_ORIGINS', '').split(',')
+CORS_ALLOW_ALL_ORIGINS = False  # overrides base.py, which allows every origin
+CORS_ALLOWED_ORIGINS = [o.strip() for o in os.getenv('CORS_ALLOWED_ORIGINS', '').split(',') if o.strip()]
 CORS_ALLOW_CREDENTIALS = True
 
 # Static files (CSS, JavaScript, Images)
 STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage'},
+}
 
 # Media files
 MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
@@ -107,3 +107,14 @@ FILE_UPLOAD_MAX_MEMORY_SIZE = 5242880  # 5MB
 
 # Middleware - Add WhiteNoise for static files
 MIDDLEWARE.insert(1, 'whitenoise.middleware.WhiteNoiseMiddleware')
+
+
+# --- Fail closed: payment and webhook secrets must come from the environment ---
+_REQUIRED_SECRETS = {
+    'RAZORPAY_KEY_ID': RAZORPAY_KEY_ID,
+    'RAZORPAY_KEY_SECRET': RAZORPAY_KEY_SECRET,
+    'RAZORPAY_WEBHOOK_SECRET': RAZORPAY_WEBHOOK_SECRET,
+}
+_missing = [name for name, value in _REQUIRED_SECRETS.items() if not value]
+if _missing:
+    raise ImproperlyConfigured('Missing required production settings: ' + ', '.join(_missing))

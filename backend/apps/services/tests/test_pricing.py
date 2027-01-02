@@ -25,12 +25,12 @@ class TestPricingService:
                 apply_surge=False
             )
             
-            # Base price for 4-wheeler towing = 300.00
-            # Distance charge = 10km * 10rs/km = 100.00
-            # Total = 400.00
-            assert quote["base_price"] == Decimal("300.00")
-            assert quote["distance_charge"] == Decimal("100.00")
-            assert quote["dynamic_total"] == Decimal("400.00")
+            # Base price for 4-wheeler towing = 249.00
+            # Distance charge = 10km * 25rs/km = 250.00
+            # Total = 499.00
+            assert quote["base_price"] == Decimal("249.00")
+            assert quote["distance_charge"] == Decimal("250.00")
+            assert quote["dynamic_total"] == Decimal("499")
 
     def test_calculate_quote_two_wheeler_fuel(self, pricing_service):
         """
@@ -46,16 +46,16 @@ class TestPricingService:
                 apply_surge=False
             )
             
-            # Base price for 2-wheeler fuel = 70.00
-            # Distance charge = 5km * 5rs/km = 25.00
-            # Total = 95.00
-            assert quote["base_price"] == Decimal("70.00")
-            assert quote["distance_charge"] == Decimal("25.00")
-            assert quote["dynamic_total"] == Decimal("95.00")
+            # Base price for 2-wheeler fuel = 49.00
+            # Distance charge = 5km * 15rs/km = 75.00
+            # Total = 124.00
+            assert quote["base_price"] == Decimal("49.00")
+            assert quote["distance_charge"] == Decimal("75.00")
+            assert quote["dynamic_total"] == Decimal("124")
 
     def test_apply_subscription_discount(self, pricing_service):
         """
-        Test that PREMIUM plan gets 25% discount.
+        Test that PREMIUM plan gets 30% discount.
         """
         with patch.object(pricing_service, 'calculate_distance', return_value=(Decimal("10.0"), 30)):
             quote = pricing_service.calculate_quote(
@@ -63,16 +63,16 @@ class TestPricingService:
                 provider_lat=12.9716, provider_lng=77.5946,
                 customer_lat=12.9352, customer_lng=77.6245,
                 vehicle_type="FOUR_WHEELER",
-                user_plan="PREMIUM", # 25% off
+                user_plan="PREMIUM", # 30% off
                 apply_surge=False
             )
             
-            # Subtotal was 400.00
-            # Discount = 400 * 0.25 = 100.00
-            # Total = 300.00
-            assert quote["subtotal"] == Decimal("400.00")
-            assert quote["discount_amount"] == Decimal("100.00")
-            assert quote["dynamic_total"] == Decimal("300.00")
+            # Subtotal = 499.00
+            # Discount = 499 * 0.30 = 149.70
+            # Total = 349.30, rounded to the rupee = 349
+            assert quote["subtotal"] == Decimal("499.00")
+            assert quote["discount_amount"] == Decimal("149.70")
+            assert quote["dynamic_total"] == Decimal("349")
 
     def test_surge_pricing_peak_hours(self, pricing_service):
         """

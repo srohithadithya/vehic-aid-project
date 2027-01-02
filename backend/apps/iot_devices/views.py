@@ -1,5 +1,9 @@
 # backend/apps/iot_devices/views.py
 
+import hashlib
+import hmac
+
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import status
@@ -62,6 +66,18 @@ class IoTDataIngestionView(APIView):
 
     @transaction.atomic
     def post(self, request, format=None):
+        # Device telemetry must be signed: X-VehicAid-Signature = HMAC-SHA256(secret, raw body).
+        # The raw body is read before request.data so DRF does not consume it first.
+        secret = getattr(settings, "IOT_INGEST_SECRET", None)
+        if not secret:
+            return Response({"error": "IoT ingestion is not configured."},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        provided = request.headers.get("X-VehicAid-Signature", "")
+        expected = hmac.new(secret.encode(), request.body, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, provided):
+            return Response({"error": "Invalid device signature."},
+                            status=status.HTTP_401_UNAUTHORIZED)
+
         serializer = IoTDataSerializer(data=request.data)
 
         if serializer.is_valid():

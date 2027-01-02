@@ -4,9 +4,26 @@ from rest_framework import status
 from apps.iot_devices.models import IoTDevice
 from apps.users.models import CustomUser, ServiceBooker
 from decimal import Decimal
+import hashlib
+import hmac
+import json
+
+TEST_SECRET = "test-iot-secret"
+
+
+def signed_post(client, url, data, secret=TEST_SECRET):
+    body = json.dumps(data).encode()
+    signature = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return client.post(url, body, content_type="application/json",
+                       HTTP_X_VEHICAID_SIGNATURE=signature)
+
 
 @pytest.mark.django_db
 class TestIoTIntegration:
+    @pytest.fixture(autouse=True)
+    def iot_secret(self, settings):
+        settings.IOT_INGEST_SECRET = TEST_SECRET
+
     @pytest.fixture
     def setup_device(self):
         user = CustomUser.objects.create_user(username="testbooker", email="test@example.com", password="password123")
@@ -23,7 +40,7 @@ class TestIoTIntegration:
             "longitude": "77.59460000",
             "battery": 85
         }
-        response = client.post(url, data, format='json')
+        response = signed_post(client, url, data)
         
         assert response.status_code == status.HTTP_202_ACCEPTED
         device.refresh_from_db()
@@ -43,7 +60,7 @@ class TestIoTIntegration:
             "longitude": "77.59460000",
             "button_pressed": 1
         }
-        response = client.post(url, data, format='json')
+        response = signed_post(client, url, data)
         
         assert response.status_code == status.HTTP_202_ACCEPTED
         mock_task.assert_called_once_with(
@@ -60,6 +77,17 @@ class TestIoTIntegration:
             "latitude": "12.0",
             "longitude": "77.0"
         }
-        response = client.post(url, data, format='json')
+        response = signed_post(client, url, data)
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "device_id" in response.data
+
+    def test_unsigned_request_is_rejected(self, client, setup_device):
+        url = reverse('iot-data-ingest')
+        data = {"device_id": "DEV_123", "latitude": "12.0", "longitude": "77.0"}
+        assert client.post(url, data, content_type="application/json").status_code == status.HTTP_401_UNAUTHORIZED
+        assert signed_post(client, url, data, secret="wrong").status_code == status.HTTP_401_UNAUTHORIZED
+
+    def test_missing_secret_disables_ingestion(self, client, settings):
+        settings.IOT_INGEST_SECRET = None
+        response = signed_post(client, reverse('iot-data-ingest'), {"device_id": "X"})
+        assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE

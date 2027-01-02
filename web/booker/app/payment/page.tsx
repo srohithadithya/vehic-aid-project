@@ -194,22 +194,19 @@ function PaymentContent() {
         setProcessing(true);
         try {
             // Confirm with backend
-            await apiClient.post('/payments/confirm/', {
-                plan_id: planId,
-                status: 'SUCCESS',
-                amount: amount
-            });
+            // The former mock confirm endpoint was removed from the backend because it
+            // let any signed-in user mark a payment as paid. Real checkout for plans
+            // is not wired up yet, so do not pretend it succeeded.
+            throw new Error('Online payment is not available yet. Please try again later.');
             
             setStatus('success');
             setTimeout(() => {
                 router.push('/dashboard');
             }, 2000);
         } catch (apiError) {
+            // Never show success for a payment that did not go through.
             console.error(apiError);
-            setStatus('success'); // Fallback for demo
-            setTimeout(() => {
-                router.push('/dashboard');
-            }, 2000);
+            setStatus('failed');
         } finally {
             setProcessing(false);
         }

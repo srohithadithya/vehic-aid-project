@@ -1,5 +1,11 @@
 # Provider Earnings & Commission Structure
 
+> **Note (Dec 2026):** The 25% / 75% figures below are out of date. Settlement now uses `PLATFORM_COMMISSION_RATE`
+> (env var, default `0.20`, so the provider gets 80% of the paid amount) in `backend/apps/payments/financial_tools.py`.
+> The final-fare breakup in `ServiceQuote.finalize_quote` still shows 70% of the service portion plus spare parts.
+> These need one agreed rule before launch; update this page when it is decided.
+
+
 **Last Updated**: January 21, 2026  
 **Version**: 1.0  
 

@@ -53,3 +53,6 @@ backup_*.md
 TODO.md
 NOTES.md
 SCRATCH.md
+
+# Next.js build output written outside .next/
+**/tmp/.next-*/

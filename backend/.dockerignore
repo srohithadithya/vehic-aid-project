@@ -10,3 +10,9 @@ staticfiles/
 logs/
 Dockerfile
 
+.env
+.env.*
+!.env.example
+!.env.prod.template
+tests/
+*.md

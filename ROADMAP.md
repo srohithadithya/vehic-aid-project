@@ -226,7 +226,7 @@ Phase 6: Production Deployment        ██████████████
 
 #### **Documentation** ✅
 - [x] README.md
-- [x] PROJECT_MAP.md
+- [x] docs/PROJECT_MAP.md
 - [x] ROADMAP.md
 - [x] API documentation
 - [x] Deployment guides

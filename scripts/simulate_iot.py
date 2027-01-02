@@ -1,3 +1,7 @@
+import hashlib
+import hmac
+import json
+import os
 import requests
 import time
 import random
@@ -17,7 +21,18 @@ def send_iot_data(device_id, latitude, longitude, button_pressed=None, battery=1
         
     print(f"Sending data for device {device_id}: {payload}")
     try:
-        response = requests.post(BASE_URL, json=payload)
+        # The backend only accepts telemetry signed with IOT_INGEST_SECRET (same value as backend/.env).
+        secret = os.environ.get("IOT_INGEST_SECRET")
+        if not secret:
+            print("Set IOT_INGEST_SECRET to the backend's value before running.")
+            return
+        body = json.dumps(payload).encode()
+        signature = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+        response = requests.post(
+            BASE_URL,
+            data=body,
+            headers={"Content-Type": "application/json", "X-VehicAid-Signature": signature},
+        )
         if response.status_code == 202:
             print(f"Successfully sent data. Status: {response.status_code}")
         else:

@@ -7,7 +7,7 @@ from django.db.models import ExpressionWrapper, F, fields
 from django.conf import settings
 
 from apps.users.models import ServiceProvider
-from apps.services.models import ServiceQuote, UserSubscription
+from apps.services.models import ServiceQuote, ServiceRequest, UserSubscription
 from .services.pricing import PricingService
 from decimal import Decimal
 from datetime import timedelta
@@ -21,10 +21,8 @@ def calculate_distance(lat1, lon1, lat2, lon2):
     """Returns distance in kilometers using Haversine algorithm."""
     R = 6371  # Radius of Earth in kilometers
 
-    lat1_rad = radians(lat1)
-    lon1_rad = radians(lon1)
-    lat2_rad = radians(lat2)
-    lon2_rad = radians(lon2)
+    # Coordinates arrive as Decimal or str (unsaved model fields), so coerce once here.
+    lat1_rad, lon1_rad, lat2_rad, lon2_rad = (radians(float(v)) for v in (lat1, lon1, lat2, lon2))
 
     dlon = lon2_rad - lon1_rad
     dlat = lat2_rad - lat1_rad
@@ -72,12 +70,15 @@ def find_nearest_available_provider(service_request):
     service_type = service_request.service_type
 
     # 1. Filter: Get only available providers who are verified.
-    available_providers = (
-        ServiceProvider.objects.filter(
-            is_verified=True,
-            is_available=True,
-        )
-    )
+    # Providers already on an active job are not eligible. Availability is not
+    # reset when a job ends, so the job state is the source of truth.
+    available_providers = ServiceProvider.objects.filter(
+        is_verified=True,
+        is_available=True,
+    ).exclude(user__requests_handled__status__in=ACTIVE_JOB_STATUSES)
+    if transaction.get_connection().in_atomic_block:
+        # Serialize concurrent dispatches that would pick the same provider.
+        available_providers = available_providers.select_for_update()
     
     ranked_providers = []
     
@@ -163,11 +164,21 @@ def generate_automated_quote(service_request, provider):
     return quote
 
 
+ACTIVE_JOB_STATUSES = ("DISPATCHED", "ARRIVED", "SERVICE_IN_PROGRESS",
+                       "AWAITING_FINAL_FARE", "FINAL_FARE_PENDING")
+
+
 @transaction.atomic
 def trigger_dispatch(service_request):
     """
     Coordinates the dispatch attempt to the nearest provider(s).
+    Safe to call twice: a request that is already dispatched is not reassigned.
     """
+    # Lock the request row so two concurrent dispatches cannot both assign it.
+    service_request = ServiceRequest.objects.select_for_update().get(pk=service_request.pk)
+    if service_request.provider_id is not None and service_request.status == "DISPATCHED":
+        return {"status": "ALREADY_DISPATCHED", "provider_id": service_request.provider_id}
+
     # 1. Find candidates
     candidates = find_nearest_available_provider(service_request)
 

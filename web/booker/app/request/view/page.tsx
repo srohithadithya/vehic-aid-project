@@ -8,6 +8,7 @@ import { clsx } from 'clsx';
 import { CheckCircle2, Clock, MapPin, Loader2, ArrowLeft, MessageSquare, CreditCard } from 'lucide-react';
 import { Chat } from '@/components/Chat';
 import { NotificationContainer, useNotifications } from '@/components/Notifications';
+import PaymentButton from '@/components/PaymentButton';
 
 interface ServiceRequest {
     id: number;
@@ -18,16 +19,24 @@ interface ServiceRequest {
     provider_location?: any;
 }
 
-function FareBreakup({ id, onAccept }: { id: string; onAccept: () => void }) {
+interface FareBreakupProps {
+    id: string;
+    onAccept: () => Promise<void>;
+    onPaid: () => void;
+    onPayError: (message: string) => void;
+}
+
+function FareBreakup({ id, onAccept, onPaid, onPayError }: FareBreakupProps) {
     const [quote, setQuote] = useState<any>(null);
 
-    useEffect(() => {
-        const fetch = async () => {
-            const res = await apiClient.get(`/services/quotes/?request_id=${id}`);
-            setQuote(res.data.find((q: any) => q.is_final));
-        };
-        fetch();
+    const loadQuote = useCallback(async () => {
+        const res = await apiClient.get(`/services/quotes/?request_id=${id}`);
+        setQuote(res.data.find((q: any) => q.is_final));
     }, [id]);
+
+    useEffect(() => {
+        loadQuote();
+    }, [loadQuote]);
 
     if (!quote) return null;
 
@@ -57,12 +66,22 @@ function FareBreakup({ id, onAccept }: { id: string; onAccept: () => void }) {
                     <span className="text-blue-600">₹{quote.dynamic_total}</span>
                 </div>
             </div>
-            <button
-                onClick={onAccept}
-                className="w-full bg-blue-600 text-white font-black py-4 rounded-xl shadow-lg shadow-blue-500/20 active:scale-95 transition-transform"
-            >
-                Approve & Pay ₹{quote.dynamic_total}
-            </button>
+            {quote.status === 'ACCEPTED' ? (
+                // Fare approved: collect payment. The job completes only after Razorpay confirms it.
+                <PaymentButton
+                    serviceRequestId={parseInt(id)}
+                    amount={parseFloat(quote.dynamic_total)}
+                    onSuccess={onPaid}
+                    onError={onPayError}
+                />
+            ) : (
+                <button
+                    onClick={async () => { await onAccept(); await loadQuote(); }}
+                    className="w-full bg-blue-600 text-white font-black py-4 rounded-xl shadow-lg shadow-blue-500/20 active:scale-95 transition-transform"
+                >
+                    Approve Fare ₹{quote.dynamic_total}
+                </button>
+            )}
         </div>
     );
 }
@@ -112,7 +131,10 @@ function RequestStatusContent() {
             console.warn("Invalid API URL for WS, falling back to localhost", e);
         }
 
-        const wsUrl = `${wsProtocol}//${wsHost}/ws/service/${id}/`;
+        // The tracking socket requires the JWT; browsers cannot set headers on WebSockets.
+        const token = localStorage.getItem('customer_access_token');
+        if (!token) return;
+        const wsUrl = `${wsProtocol}//${wsHost}/ws/service/${id}/?token=${encodeURIComponent(token)}`;
 
         const ws = new WebSocket(wsUrl);
         socketRef.current = ws;
@@ -161,12 +183,16 @@ function RequestStatusContent() {
             if (!quote) return;
 
             await apiClient.post(`/services/quotes/${quote.id}/accept/`);
-            success("Payment Successful", "Your service is complete. Thank you!");
-            fetchRequestDetails();
+            info("Fare Approved", "Please complete the payment to finish this service.");
         } catch (error) {
             console.error("Accept failed", error);
-            warning("Payment Failed", "Please try again.");
+            warning("Could not approve fare", "Please try again.");
         }
+    };
+
+    const handlePaid = () => {
+        success("Payment Successful", "Your service is complete. Thank you!");
+        fetchRequestDetails();
     };
 
     if (!id) return <div className="p-8 text-center text-red-500">No request ID provided.</div>;
@@ -284,7 +310,12 @@ function RequestStatusContent() {
                                 )}
 
                                 {request.status === 'FINAL_FARE_PENDING' && (
-                                    <FareBreakup id={id} onAccept={handleAcceptFinalFare} />
+                                    <FareBreakup
+                                        id={id}
+                                        onAccept={handleAcceptFinalFare}
+                                        onPaid={handlePaid}
+                                        onPayError={(message) => warning("Payment Failed", message)}
+                                    />
                                 )}
 
                                 {/* Map Placeholder */}

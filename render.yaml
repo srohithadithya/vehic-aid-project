@@ -23,6 +23,22 @@ services:
         sync: false # User will input their Neon/Supabase URL
       - key: REDIS_URL
         sync: false # User will input their Upstash URL
+      # Free tier runs one instance, so migrations can run on start (see entrypoint.sh).
+      - key: RUN_MIGRATIONS
+        value: "1"
+      - key: CELERY_BROKER_URL
+        sync: false # Usually the same as REDIS_URL
+      - key: CSRF_TRUSTED_ORIGINS
+        value: "https://srohithadithya.github.io"
+      # Production refuses to start without these. Use Razorpay test keys until launch.
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: IOT_INGEST_SECRET
+        sync: false
 
 # Removed Managed Databases and Redis to avoid "Add Card" requirement
 # Removed Workers as they are paid on Render
